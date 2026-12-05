@@ -25,9 +25,9 @@ every distinct feature, but group closely related parts into one.
 ## Tools
 Explore the repository with the Read, Glob and Grep tools. The only shell
 command you can run is `{{hippo}} feature set` below: run it on its own, not
-chained with `cd`, `&&`, `;` or pipes. Put each value in double quotes; inside
-them, write a dollar sign as `\$` and never use backticks (a command with
-either is refused).
+chained with `cd`, `&&`, `;` or pipes. Put each value in double quotes. Inside
+them, prefix dollar signs, backticks, double quotes and backslashes with a
+backslash so they stay literal. Shell substitutions and unquoted globs are refused.
 
 ## What to write
 For each feature, do these three things.

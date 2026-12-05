@@ -66,9 +66,10 @@ def test_reinstall_is_idempotent(fake_claude, root, capsys):
 
 def test_projects_json_never_overwritten(fake_claude, root):
     install()
-    (root / "projects.json").write_text('[{"uuid": "x", "repo_path": "/r"}]\n')
+    uuid = "11111111-1111-4111-8111-111111111111"
+    (root / "projects.json").write_text(json.dumps([{"uuid": uuid, "repo_path": "/r"}]) + "\n")
     install()
-    assert json.loads((root / "projects.json").read_text())[0]["uuid"] == "x"
+    assert json.loads((root / "projects.json").read_text())[0]["uuid"] == uuid
 
 
 def test_leftover_prompt_copies_noted_not_deleted(fake_claude, root, capsys):

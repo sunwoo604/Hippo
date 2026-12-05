@@ -30,13 +30,21 @@ class Patch:
     def created_at(self) -> str:
         return str(self.meta.get("created_at") or self.path.stem)
 
+    @property
+    def order(self) -> tuple:
+        record = self.meta.get("capture")
+        sequence = record.get("sequence") if isinstance(record, dict) else None
+        if type(sequence) is int and sequence > 0:
+            return (1, sequence, self.path.name)
+        return (0, self.created_at, self.path.name)
+
 
 def bullets(body: str) -> list[str]:
     return [m["text"].strip() for line in body.splitlines() if (m := BULLET.match(line))]
 
 
 def frontmatter(text: str) -> dict:
-    """Minimal `---` block reader: `key: value` and `key: [a, b]` only."""
+    """Legacy scalar/list frontmatter plus JSON values for versioned note evidence."""
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         return {}
@@ -48,11 +56,31 @@ def frontmatter(text: str) -> dict:
         if not sep:
             continue
         value = value.strip()
+        # New writers use JSON for nested evidence and escaped strings/arrays.
+        # Keep old unquoted lists such as [auth, billing] readable.
+        if value.startswith(("{", "[", '"')):
+            try:
+                out[key.strip()] = json.loads(value)
+                continue
+            except json.JSONDecodeError:
+                pass
         if value.startswith("[") and value.endswith("]"):
             out[key.strip()] = [v.strip().strip("'\"") for v in value[1:-1].split(",") if v.strip()]
         else:
             out[key.strip()] = value.strip("'\"")
     return {}  # no closing ---
+
+
+def prose_note(text: str) -> str:
+    """Omit machine capture evidence when inlining a note for consolidation."""
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].strip() != "---":
+        return text
+    for end in range(1, len(lines)):
+        if lines[end].strip() == "---":
+            return "".join([lines[0], *(line for line in lines[1:end]
+                                        if not line.startswith("capture:")), *lines[end:]])
+    return text
 
 
 class Memory:
@@ -76,7 +104,13 @@ class Memory:
         d = self.root / "patches"
         if not d.is_dir():
             return []
-        return [Patch(p, frontmatter(p.read_text())) for p in sorted(d.glob("*.md"))]
+        found = []
+        for p in sorted(d.glob("*.md")):
+            try:
+                found.append(Patch(p, frontmatter(p.read_text())))
+            except FileNotFoundError:
+                continue  # a concurrent sync archived this pending note
+        return sorted(found, key=lambda note: note.order)
 
     def needs_review(self) -> list[dict]:
         """Open items in needs-review.json (see review.py)."""

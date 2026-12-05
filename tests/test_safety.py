@@ -1,13 +1,16 @@
 import io
 import json
 import textwrap
+import uuid
 from pathlib import Path
 
 import pytest
 
 from hippo import git as hgit
-from hippo import safety
+from hippo import capture, safety
 from hippo.cli import main
+from hippo.memory import frontmatter as read_frontmatter
+from hippo.patches import frontmatter as render_frontmatter
 from hippo.project import Project
 from tests.conftest import git
 from tests.test_sync import agent_calls, agent_does, edit, hippo, mem, note, sync_now, today_log  # noqa: F401
@@ -32,7 +35,7 @@ def commit(repo, files: dict, msg="change"):
         else:
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(text)
-    git(repo, "add", "-A", *files)
+    git(repo, "add", "-A", "--", *(f":(top,literal){path}" for path in files))
     git(repo, "commit", "-qm", msg)
     return git(repo, "rev-parse", "HEAD")
 
@@ -53,11 +56,26 @@ def project(mem, repo):
     return Project(mem.name, repo)
 
 
+def captured_note(mem, *, files=None, commits=None, uncertain=()):
+    """A scoped note whose evidence can include a historical commit's versions."""
+    note_id = str(uuid.uuid4())
+    metadata = {
+        "author": "Test", "created_at": "2026-10-20T10:10:10", "features": ["auth"],
+        "commits": list(commits or {}),
+        "capture": {"version": 1, "note_id": note_id, "session_id": None, "session_run": None,
+                    "sequence": max((r.get("sequence", 0) for r in capture.records(mem)), default=0) + 1,
+                    "files": files or {}, "commits": commits or {}, "uncertain_files": list(uncertain)},
+    }
+    path = mem / "patches" / f"2026-10-20T101010-{note_id}.md"
+    path.write_text(render_frontmatter(metadata) + "\n" + textwrap.dedent(BODY))
+    return path
+
+
 # --- commits without notes ------------------------------------------------------------
 
 def test_unexplained_commit_updates_docs_from_a_snapshot(mem, git_repo, fake_claude, agent_does, capsys, home):
     tip = commit(git_repo, {"src/auth.py": "def login(): return 7\n"}, "Shorter sessions")
-    agent_does(edit("features/auth/overview.md", "# Auth\nSessions last 7 days (changed without session notes).\n"))
+    agent_does(edit("features/auth/overview.md", "# Auth\nSessions last 7 days.\n"))
     assert sync_now() == 0
 
     [call] = catch_up_calls(fake_claude)
@@ -74,7 +92,8 @@ def test_unexplained_commit_updates_docs_from_a_snapshot(mem, git_repo, fake_cla
     assert any("review add" in a for a in allow) and not any("decision add" in a for a in allow)
     assert f"Edit(/{snap}/**)" in deny and f"Read(/{snap}/**/.env*)" in deny
 
-    assert "changed without session notes" in (mem / "features/auth/overview.md").read_text()
+    assert "Sessions last 7 days." in (mem / "features/auth/overview.md").read_text()
+    assert "do not append capture labels" in prompt
     assert meta(mem)["last_synced_commit"] == tip
     out = capsys.readouterr().out
     assert "1 commit(s) on main without session notes" in out
@@ -89,14 +108,18 @@ def test_second_sync_has_nothing_to_do(mem, git_repo, fake_claude, agent_does):
     assert len(catch_up_calls(fake_claude)) == 1
 
 
-def test_commit_listed_in_a_note_is_explained(mem, git_repo, fake_claude, agent_does):
+def test_legacy_commit_mentions_and_broad_content_map_do_not_cover_files(
+        mem, git_repo, fake_claude, agent_does):
     tip = commit(git_repo, {"src/auth.py": "y\n"})
     f = mem / note(mem)
     f.write_text(f.read_text().replace("commits: []", f"commits: [{tip[:7]}]"))
+    (mem / "noted-files.json").write_text(json.dumps({
+        path: {blob: f.name} for path, blob in hgit.commit_blobs(git_repo, tip).items()
+    }))
     agent_does()
     assert sync_now() == 0
-    assert len(agent_calls(fake_claude)) == 1  # the notes pass only
-    assert catch_up_calls(fake_claude) == []
+    assert len(agent_calls(fake_claude)) == 2  # notes remain readable; catch-up checks their files
+    assert len(catch_up_calls(fake_claude)) == 1
     assert meta(mem)["last_synced_commit"] == tip
 
 
@@ -104,9 +127,10 @@ def test_commit_of_already_noted_content_is_explained(mem, git_repo, fake_claude
     # The session writes its note first; the work is committed later (or squash-merged).
     (git_repo / "src/auth.py").write_text("noted\n")
     monkeypatch.setattr("sys.stdin", io.StringIO(textwrap.dedent(BODY)))
-    assert main(["patch", "new", "--feature", "auth"]) == 0
-    noted = json.loads((mem / "noted-files.json").read_text())
-    assert list(noted["src/auth.py"].values()) == [next((mem / "patches").glob("*.md")).name]
+    assert main(["patch", "new", "--feature", "auth", "--file", "src/auth.py"]) == 0
+    [saved] = list((mem / "patches").glob("*.md"))
+    evidence = read_frontmatter(saved.read_text())["capture"]
+    assert evidence["files"] == hgit.blob_hashes(git_repo, ["src/auth.py"])
     git(git_repo, "add", "src/auth.py")
     git(git_repo, "commit", "-qm", "commit the noted work")
     agent_does()
@@ -116,6 +140,91 @@ def test_commit_of_already_noted_content_is_explained(mem, git_repo, fake_claude
     commit(git_repo, {"src/auth.py": "changed again\n"})
     assert sync_now() == 0
     assert len(catch_up_calls(fake_claude)) == 1
+
+
+@pytest.mark.parametrize("with_commit", [False, True])
+@pytest.mark.parametrize("archived", [False, True])
+def test_auth_only_note_leaves_billing_uncovered(mem, git_repo, monkeypatch, with_commit, archived):
+    # Identical blob values still cover only the named path, never another file.
+    files = {"src/auth.py": "new\n", "src/billing.py": "new\n"}
+    for path, content in files.items():
+        (git_repo / path).write_text(content)
+    if with_commit:
+        tip = commit(git_repo, files)
+    monkeypatch.setattr("sys.stdin", io.StringIO(textwrap.dedent(BODY)))
+    args = ["patch", "new", "--feature", "auth", "--file", "src/auth.py"]
+    if with_commit:
+        args += ["--commit", tip]
+    assert main(args) == 0
+    if not with_commit:
+        tip = commit(git_repo, files)  # a note written before the work was committed
+    if archived:
+        folder = mem / "archive" / "patches"
+        folder.mkdir(parents=True)
+        for saved in (mem / "patches").glob("*.md"):
+            saved.rename(folder / saved.name)
+    assert safety.unexplained(project(mem, git_repo), [tip]) == [(tip, ["src/billing.py"])]
+
+
+def test_per_commit_evidence_covers_only_its_captured_versions(mem, git_repo):
+    tip = commit(git_repo, {"src/auth.py": "noted version\n", "src/billing.py": "other work\n"})
+    captured = {"src/auth.py": hgit.commit_blobs(git_repo, tip)["src/auth.py"]}
+    # No current-file evidence: this note records a version from the named commit.
+    captured_note(mem, commits={tip: captured})
+    assert safety.unexplained(project(mem, git_repo), [tip]) == [(tip, ["src/billing.py"])]
+    later = commit(git_repo, {"src/auth.py": "newer unnoted version\n"})
+    assert safety.unexplained(project(mem, git_repo), [later]) == [(later, ["src/auth.py"])]
+
+
+def test_commit_mention_cannot_override_a_different_captured_blob(mem, git_repo):
+    old = hgit.blob_hashes(git_repo, ["src/auth.py"])
+    tip = commit(git_repo, {"src/auth.py": "unnoted version\n"})
+    captured_note(mem, files=old, commits={tip: old})
+    assert safety.unexplained(project(mem, git_repo), [tip]) == [(tip, ["src/auth.py"])]
+
+
+def test_uncertain_evidence_does_not_cover_file_versions(mem, git_repo):
+    tip = commit(git_repo, {"src/auth.py": "concurrent work\n"})
+    blobs = hgit.commit_blobs(git_repo, tip)
+    captured_note(mem, files=blobs, commits={tip: blobs}, uncertain=["src/auth.py"])
+    assert safety.unexplained(project(mem, git_repo), [tip]) == [(tip, ["src/auth.py"])]
+
+
+@pytest.mark.parametrize("diff_budget", [40_000, 0])
+def test_mixed_commit_description_omits_covered_paths_from_diff_and_stat(mem, git_repo, monkeypatch, diff_budget):
+    tip = commit(git_repo, {"src/auth.py": "AUTH_ALREADY_NOTED\n",
+                            "src/billing.py": "BILLING_NOT_YET_NOTED\n"})
+    captured_note(mem, files={"src/auth.py": hgit.commit_blobs(git_repo, tip)["src/auth.py"]})
+    p = project(mem, git_repo)
+    todo = safety.unexplained(p, [tip])
+    monkeypatch.setattr(safety, "BATCH_DIFF_CHARS", diff_budget)
+    description = safety.describe(p, todo, safety.Memory(mem).features()[0])
+    assert "src/billing.py" in description
+    assert "src/auth.py" not in description
+    assert "AUTH_ALREADY_NOTED" not in description
+    if diff_budget:
+        assert "+BILLING_NOT_YET_NOTED" in description
+    else:
+        assert "1 file changed" in description
+
+
+@pytest.mark.parametrize("selected,other", [
+    ("src/bill[1].py", "src/bill1.py"),
+    ("src/bill*.py", "src/billing.py"),
+    (":(exclude)billing.py", "billing.py"),
+    ("src/line\nwith\ttab-日本.py", "src/plain.py"),
+    ("-leading.py", "plain.py"),
+])
+def test_description_pathspecs_preserve_literal_filenames(mem, git_repo, selected, other):
+    tip = commit(git_repo, {selected: "SELECTED_CHANGE\n", other: "COVERED_CHANGE\n"})
+    description = safety.describe(project(mem, git_repo), [(tip, [selected])], [])
+    assert "+SELECTED_CHANGE" in description
+    assert "COVERED_CHANGE" not in description
+
+
+def test_empty_description_paths_cannot_select_the_whole_commit(mem, git_repo):
+    tip = commit(git_repo, {"src/auth.py": "ALREADY_NOTED\n"})
+    assert safety.describe(project(mem, git_repo), [(tip, [])], []) == ""
 
 
 def test_noise_and_secret_only_commits_are_skipped(mem, git_repo, fake_claude, agent_does):
@@ -277,13 +386,13 @@ def test_tip_is_whichever_of_local_and_origin_is_ahead(git_repo):
 def test_progress_shows_failed_tool_calls(capsys):
     from hippo import agent
     events = [{"type": "assistant", "message": {"content": [
-                  {"type": "tool_use", "name": "Bash", "input": {"command": "/h review add --feature x 'Hm'"}}]}},
+                  {"type": "tool_use", "name": "Bash", "input": {"command": "'/a path/hippo' review add --feature x 'Hm'"}}]}},
               {"type": "user", "message": {"content": [
                   {"type": "tool_result", "is_error": True, "content": [{"type": "text", "text": "hippo: no feature named 'x'"}]}]}},
               {"type": "result"}]
     agent._read_stream(iter(json.dumps(e) for e in events), agent.progress(Path("/m"), Path("/r")))
     out = capsys.readouterr().out
-    assert "flag    --feature x 'Hm'" in out
+    assert "flag    --feature x Hm" in out  # display the literal value, without shell quoting
     assert "failed  hippo: no feature named 'x'" in out
 
 

@@ -11,7 +11,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from hippo import project, ui
+from hippo import project, source_context, ui
 from hippo.errors import HippoError
 from hippo.fsutil import atomic_write_text
 
@@ -125,7 +125,7 @@ def run_set(args: argparse.Namespace) -> int:
         keywords=[k.strip() for k in args.keyword or [] if k.strip()],
         key_files=[KeyFile(path.strip(), role.strip()) for path, role in args.key_file or []],
     )
-    errors = validate(feature, p.repo)
+    errors = validate(feature, source_context.root_for(p))
     if errors:
         raise HippoError(
             f"feature '{args.slug}' was not saved:\n" + "\n".join(f"  - {e}" for e in errors),

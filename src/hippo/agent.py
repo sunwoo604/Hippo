@@ -18,6 +18,7 @@ The sandbox (verified against the real CLI before this was built):
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from hippo import paths
+from hippo import commands, paths, source_context
 from hippo.errors import HippoError
 
 # Files whose contents must never reach memory. Matched at any depth in the repo.
@@ -39,6 +40,14 @@ SECRET_PATTERNS = (
 SECRET_DIRS = (".ssh", ".aws", ".gnupg", "secrets")
 
 ToolCallback = Callable[[str, dict], None]
+
+
+def _kill_agent(proc: subprocess.Popen) -> None:
+    """Stop the agent and its tool children in the session created by run()."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # the entire group already exited
 
 
 @dataclass
@@ -64,11 +73,12 @@ def secret_denies(repo: Path) -> list[str]:
     return rules
 
 
-def settings(allow: list[str], deny: list[str], bash_prefixes: list[str]) -> dict:
+def settings(allow: list[str], deny: list[str],
+             bash_prefixes: list[commands.Command | str]) -> dict:
     home = Path.home()
     guard = [str(paths.launcher()), "_guard-bash"]
     for prefix in bash_prefixes:
-        guard += ["--allow", prefix]
+        guard += ["--allow", prefix if isinstance(prefix, str) else commands.shell(prefix)]
     return {
         "claudeMdExcludes": [str(home / ".claude" / "CLAUDE.md"), str(home / ".claude" / "rules" / "**")],
         "autoMemoryEnabled": False,
@@ -81,26 +91,21 @@ def settings(allow: list[str], deny: list[str], bash_prefixes: list[str]) -> dic
 
 # --- Bash guard -------------------------------------------------------------
 
-SHELL_OPERATORS = set("&|;<>()")
-FORBIDDEN = ("\n", "`", "$(", "<(", ">(", "${")
-
-
-def check_bash(command: str, prefixes: list[str]) -> str | None:
+def check_bash(command: str, prefixes: list[commands.Command | str]) -> str | None:
     """None if `command` is exactly one allowed Hippo command; else why not."""
-    allowed = " or ".join(f"`{p} ...`" for p in prefixes)
-    command = command.replace("\\\n", " ")  # backslash-newline is a line continuation
-    if any(f in command for f in FORBIDDEN):
-        return f"Blocked by Hippo: no substitution or multi-line commands. Only {allowed} may run."
+    allowed = " or ".join(f"`{p if isinstance(p, str) else commands.shell(p)} ...`"
+                          for p in prefixes)
     try:
-        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        tokens = list(lex)
-    except ValueError:
-        return f"Blocked by Hippo: could not parse the command. Only {allowed} may run."
-    if any(t and set(t) <= SHELL_OPERATORS for t in tokens):
-        return f"Blocked by Hippo: no chaining, pipes or redirection. Only {allowed} may run."
+        tokens = commands.literal_argv(command)
+    except ValueError as e:
+        return f"Blocked by Hippo: {e}. Only {allowed} may run."
     for prefix in prefixes:
-        want = shlex.split(prefix)
+        try:
+            want = commands.literal_argv(prefix) if isinstance(prefix, str) else list(prefix)
+        except ValueError:
+            continue  # malformed configured prefix cannot grant execution
+        if not want:
+            continue
         if tokens[:len(want)] == want:
             return None
     return f"Blocked by Hippo: the only shell commands allowed here are {allowed}."
@@ -113,7 +118,9 @@ def guard_main(prefixes: list[str]) -> int:
     except json.JSONDecodeError:
         print("Blocked by Hippo: unreadable hook input.", file=sys.stderr)
         return 2
-    reason = check_bash(event.get("tool_input", {}).get("command", ""), prefixes)
+    tool_input = event.get("tool_input") if isinstance(event, dict) else None
+    command = tool_input.get("command", "") if isinstance(tool_input, dict) else None
+    reason = check_bash(command, prefixes)
     if reason:
         print(reason, file=sys.stderr)
         return 2
@@ -122,11 +129,14 @@ def guard_main(prefixes: list[str]) -> int:
 
 def run(
     prompt: str, *, cwd: Path, add_dirs: list[Path], tools: list[str],
-    allow: list[str], deny: list[str], bash_prefixes: list[str] = (),
+    allow: list[str], deny: list[str], bash_prefixes: list[commands.Command | str] = (),
     on_tool: ToolCallback | None = None, timeout: int = 1800,
     model: str | None = None, max_turns: int | None = None,
+    source_root: Path | None = None, source_project_uuid: str | None = None,
+    on_start: Callable[[int], None] | None = None,
 ) -> AgentResult:
     """`model`: None uses the user's Claude default; HIPPO_MODEL overrides either."""
+    env = source_context.agent_environment(cwd, source_root, source_project_uuid)
     with tempfile.NamedTemporaryFile("w", suffix=".json", prefix="hippo-agent-", delete=False) as f:
         json.dump(settings(allow, deny, list(bash_prefixes)), f)
         settings_file = f.name
@@ -140,26 +150,48 @@ def run(
         cmd += ["--model", model]
     if max_turns:
         cmd += ["--max-turns", str(max_turns)]  # works in -p mode though not in --help
-    env = {**os.environ, "HIPPO_AGENT": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, text=True, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True)
     except FileNotFoundError:
         Path(settings_file).unlink(missing_ok=True)
         raise HippoError("`claude` not found on PATH.") from None
+    except BaseException:
+        Path(settings_file).unlink(missing_ok=True)
+        raise
 
     timed_out = threading.Event()
-    timer = threading.Timer(timeout, lambda: (timed_out.set(), proc.kill()))
-    timer.start()
+    timer = threading.Timer(timeout, lambda: (timed_out.set(), _kill_agent(proc)))
+    finished = timer_started = False
     try:
+        timer.start()
+        timer_started = True
+        if on_start:
+            on_start(proc.pid)  # record owned group before the agent receives work
         proc.stdin.write(prompt)
         proc.stdin.close()
         result = _read_stream(proc.stdout, on_tool)
         stderr = proc.stderr.read()
         proc.wait()
+        finished = True
     finally:
         timer.cancel()
-        Path(settings_file).unlink(missing_ok=True)
+        if timer_started:
+            timer.join()
+        try:
+            if not finished:
+                # Recovery may immediately restore memory after this exception.
+                # Do not let the agent or a running tool race that restoration.
+                _kill_agent(proc)
+                proc.wait(timeout=5)
+        finally:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass  # stdin may have broken before it could be closed
+            Path(settings_file).unlink(missing_ok=True)
 
     run_info = {"model": model or "default", "max_turns": max_turns}
     if timed_out.is_set():
@@ -191,7 +223,7 @@ def record(kind: str, project: str, uuid: str, result: AgentResult, **size: int)
     try:
         d = paths.logs_dir()
         d.mkdir(parents=True, exist_ok=True)
-        with (d / "agent-runs.jsonl").open("a") as f:
+        with paths.validate_managed(d / "agent-runs.jsonl").open("a") as f:
             f.write(json.dumps(line) + "\n")
     except OSError:
         pass
@@ -253,7 +285,10 @@ def progress(memory_dir: Path, repo: Path) -> ToolCallback:
         elif name in ("Write", "Edit"):
             line = ("write", rel(args.get("file_path", "")))
         elif name == "Bash":
-            words = args.get("command", "").split()
+            try:
+                words = commands.literal_argv(args.get("command", ""))
+            except ValueError:
+                words = []
             if len(words) > 3 and words[1:3] == ["feature", "set"]:
                 line = ("save", f"feature {words[3]}")
             elif len(words) > 3 and words[1:3] == ["decision", "add"]:

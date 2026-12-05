@@ -31,8 +31,9 @@ the key files of a new feature). Don't re-check the notes against the code.
 - Write, Edit: for the overview.md and technical.md files.
 - The four `{{hippo}}` commands below are the only shell commands you can run.
   Run each on its own, not chained with `cd`, `&&`, `;` or pipes.
-- Put each value in double quotes. Inside them, write a dollar sign as `\$`
-  and never use backticks; a command with either is refused.
+- Put each value in double quotes. Inside them, prefix dollar signs, backticks,
+  double quotes and backslashes with a backslash so they stay literal.
+  Shell substitutions and unquoted globs are refused.
 
 ## What to do, in this order
 Every line in a note is tagged with its feature, like `- [auth] ...`. Apply each

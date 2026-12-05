@@ -5,7 +5,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from hippo import config, deps, git, paths, project, registry, review, safety, schedule, ui
+from hippo import config, deps, git, paths, project, recovery, registry, review, safety, schedule, ui
 from hippo.errors import HippoError
 from hippo.project import Project
 
@@ -39,16 +39,22 @@ def run(args: argparse.Namespace) -> int:
 
 def _row(entry: dict) -> tuple[list[str], str | None]:
     """Table cells for one linked repo, and a line saying how to fix it if it's broken."""
+    try:
+        return _project_row(entry)
+    except (HippoError, OSError, json.JSONDecodeError) as e:
+        name = Path(entry["repo_path"]).name
+        return [name, "memory unavailable", "-", "-", "-"], f"{name}: {e}"
+
+
+def _project_row(entry: dict) -> tuple[list[str], str | None]:
     repo, uuid = Path(entry["repo_path"]), entry["uuid"]
     name, p = repo.name, Project(entry["uuid"], repo)
     blank = ["-"] * 4
     if not p.dir.is_dir():
         return [name, "memory missing", *blank[1:]], (
             f"{name}: memory folder missing ({ui.tilde(p.dir)}). Run `hippo unlink {uuid}`.")
-    try:
-        meta = p.meta()
-    except (OSError, json.JSONDecodeError):
-        return [name, "meta.json unreadable", *blank[1:]], f"{name}: {ui.tilde(p.meta_file)} unreadable."
+    p.validate_tree()
+    meta = p.meta()
     last = meta.get("last_synced_at") or meta.get("last_consolidated_at")
     cells = [name, _when(last) if last else "never",
              str(len(list((p.dir / "patches").glob("*.md")))),
@@ -59,6 +65,10 @@ def _row(entry: dict) -> tuple[list[str], str | None]:
     if project.dot_uuid(repo) != uuid:
         return cells + ["-"], (f"{name}: {ui.tilde(repo)} is no longer linked to this memory. "
                                f"Run `hippo unlink {uuid[:8]}` to archive it.")
+    if recovery.read(p) is not None:
+        cells[1] = "interrupted"
+        return cells + [_new_commits(p, meta)], (
+            f"{name}: unfinished memory update; run `hippo sync --recover` in this repo, then retry.")
     return cells + [_new_commits(p, meta)], None
 
 

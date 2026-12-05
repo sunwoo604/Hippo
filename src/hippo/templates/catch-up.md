@@ -30,8 +30,9 @@ specific fact a diff doesn't show.
 - Write, Edit: for the overview.md and technical.md files.
 - The two `{{hippo}}` commands below are the only shell commands you can run.
   Run each on its own, not chained with `cd`, `&&`, `;` or pipes.
-- Put each value in double quotes. Inside them, write a dollar sign as `\$`
-  and never use backticks; a command with either is refused.
+- Put each value in double quotes. Inside them, prefix dollar signs, backticks,
+  double quotes and backslashes with a backslash so they stay literal.
+  Shell substitutions and unquoted globs are refused.
 
 ## What to do
 Each commit lists the features whose key files it changed. Work out everything
@@ -42,10 +43,10 @@ a doc needs before writing it: write each doc once.
    tests only, typos), change nothing for it.
 
 2. **Update the docs that need it.** Rewrite the affected sentences in
-   overview.md / technical.md in place so they describe the current state, and
-   end each sentence you changed or added with "(changed without session
-   notes)". Don't append a changelog or dates. Don't guess at reasons the diff
-   doesn't show.
+   overview.md / technical.md in place so they describe the current state.
+   Hippo records the source in its sync log; do not append capture labels,
+   a changelog, or dates to the documentation. Remove old capture labels from
+   sentences you rewrite. Don't guess at reasons the diff doesn't show.
 
 3. **Fix key files** only if a commit moved or renamed one of an existing
    feature's key files: run `feature set` for that feature with its full values

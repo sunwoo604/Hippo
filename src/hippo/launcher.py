@@ -21,6 +21,7 @@ from hippo.fsutil import atomic_write_text
 
 def install(route: str) -> list[tuple[str, Path | str]]:
     """Write the launcher (and snapshot for the plugin route). Returns (status, what) lines."""
+    target = paths.launcher()
     lines = []
     env = [f"HIPPO_ROUTE={route}"]
     if route == "plugin":
@@ -32,7 +33,6 @@ def install(route: str) -> list[tuple[str, Path | str]]:
         f"# Written by `hippo install` (route: {route}). Re-run it to refresh.\n"
         f"{' '.join(env)} exec {shlex.quote(sys.executable)} -m hippo \"$@\"\n"
     )
-    target = paths.launcher()
     status = "unchanged" if target.exists() and target.read_text() == script else (
         "updated" if target.exists() else "created"
     )
@@ -47,10 +47,10 @@ def install(route: str) -> list[tuple[str, Path | str]]:
 def _snapshot_engine() -> str:
     """Copy the running hippo package into lib/, replacing any older copy."""
     src = Path(hippo.__file__).parent.resolve()
-    dest = paths.lib_dir() / "hippo"
+    dest = paths.validate_managed(paths.lib_dir() / "hippo", recursive=True)
+    staging = paths.validate_managed(paths.lib_dir() / "hippo.new", recursive=True)
     if dest.exists() and (dest.resolve() == src or _tree(dest) == _tree(src)):
         return "unchanged"
-    staging = paths.lib_dir() / "hippo.new"
     shutil.rmtree(staging, ignore_errors=True)
     shutil.copytree(src, staging, ignore=shutil.ignore_patterns("__pycache__"))
     existed = dest.exists()

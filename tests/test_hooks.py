@@ -48,9 +48,12 @@ def fire(monkeypatch, capsys, event, repo, **fields):
     return json.loads(out) if out else None
 
 
-def write_note(monkeypatch, capsys, *args):
+def write_note(monkeypatch, capsys, *args, session=None, files=()):
     monkeypatch.setattr("sys.stdin", io.StringIO(textwrap.dedent(NOTE)))
-    assert main(["patch", "new", "--feature", "auth", *args]) == 0
+    scoped = [f"--file={path}" for path in files]
+    if session is not None:
+        scoped.append(f"--session={session}")
+    assert main(["patch", "new", "--feature", "auth", *scoped, *args]) == 0
     capsys.readouterr()
 
 
@@ -67,6 +70,7 @@ def test_session_start_injects_memory(project, git_repo, monkeypatch, capsys, ho
     assert "- auth (Auth): auth things." in ctx and "- billing (Billing)" in ctx
     assert str(project) in ctx
     assert f"{home}/agent-memory/bin/hippo patch new" in ctx
+    assert "--session=s1" in ctx and "--session-run=" in ctx
     assert "Unmerged patch notes" in ctx and "None." in ctx
     assert "{{" not in ctx
 
@@ -121,11 +125,13 @@ def test_stop_asks_for_note_with_features_and_commits(project, git_repo, monkeyp
     out = fire(monkeypatch, capsys, "stop", git_repo)
     assert out["decision"] == "block"
     reason = out["reason"]
-    assert f"{home}/agent-memory/bin/hippo patch new --feature auth --feature billing --commit {sha} <<'EOF'" in reason
+    assert f"{home}/agent-memory/bin/hippo patch new --session=s1 --session-run=" in reason
+    assert f"--feature auth --feature billing --commit {sha} --file '<documented-file>' <<'EOF'" in reason
+    assert '"src/auth/login.ts"' in reason and '"src/billing/charge.ts"' in reason
     assert "Known features: auth, billing" in reason
     assert "only choices the user explicitly agreed to" in reason
     assert "If the task is done" in reason
-    assert "reply only \"Still mid-task; I'll write the note once it's done.\"" in reason
+    assert "even if no files changed again" in reason
 
 
 def test_stop_accepts_nothing_meaningful_once(project, git_repo, monkeypatch, capsys):
@@ -144,7 +150,7 @@ def test_stop_satisfied_by_a_note(project, git_repo, monkeypatch, capsys):
     fire(monkeypatch, capsys, "session-start", git_repo)
     change(git_repo)
     assert fire(monkeypatch, capsys, "stop", git_repo)["decision"] == "block"
-    write_note(monkeypatch, capsys)
+    write_note(monkeypatch, capsys, session="s1", files=["src/auth/login.ts"])
     assert fire(monkeypatch, capsys, "stop", git_repo) is None
     assert fire(monkeypatch, capsys, "stop", git_repo) is None
 
@@ -152,7 +158,7 @@ def test_stop_satisfied_by_a_note(project, git_repo, monkeypatch, capsys):
 def test_committing_noted_work_does_not_ask_again(project, git_repo, monkeypatch, capsys):
     fire(monkeypatch, capsys, "session-start", git_repo)
     change(git_repo)
-    write_note(monkeypatch, capsys)
+    write_note(monkeypatch, capsys, session="s1", files=["src/auth/login.ts"])
     assert fire(monkeypatch, capsys, "stop", git_repo) is None
     git(git_repo, "commit", "-qam", "commit the noted work")
     assert fire(monkeypatch, capsys, "stop", git_repo) is None
@@ -169,7 +175,7 @@ def test_stop_skips_commits_already_in_notes(project, git_repo, monkeypatch, cap
     change(git_repo)
     git(git_repo, "commit", "-qam", "one")
     first = git(git_repo, "rev-parse", "--short=7", "HEAD")
-    write_note(monkeypatch, capsys, "--commit", first)
+    write_note(monkeypatch, capsys, "--commit", first, session="s1", files=["src/auth/login.ts"])
     fire(monkeypatch, capsys, "stop", git_repo)
     change(git_repo, text="two\n")
     git(git_repo, "commit", "-qam", "two")
@@ -218,7 +224,7 @@ def test_session_end_marks_unnoted_changes(project, git_repo, monkeypatch, capsy
 def test_session_end_quiet_when_noted(project, git_repo, monkeypatch, capsys):
     fire(monkeypatch, capsys, "session-start", git_repo)
     change(git_repo)
-    write_note(monkeypatch, capsys)
+    write_note(monkeypatch, capsys, session="s1", files=["src/auth/login.ts"])
     fire(monkeypatch, capsys, "session-end", git_repo)
     assert not markers(project)
 

@@ -22,12 +22,13 @@ def run(args: argparse.Namespace) -> int:
     repo = git.toplevel(Path.cwd())
     if args.reinit:
         return _reinit(project.current(repo))
-    if project.dot_file(repo).exists():
+    if project.dot_file(repo).exists() or project.dot_file(repo).is_symlink():
         raise HippoError(
             f"already linked: {repo}",
             next_steps=["Run `hippo open` to see what Hippo knows about this repo.",
                         "To regenerate its feature docs, run:  hippo link --reinit"],
         )
+    registry.load()  # Validate the registry before creating or rebinding memory.
     if not args.no_init:
         deps.require_claude_login()  # before any writes, so a failed login leaves nothing behind
 
@@ -60,17 +61,19 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _reinit(p: Project) -> int:
-    deps.require_claude_login()
-    has_docs = any((p.dir / "features").glob("*/feature.json"))
-    if has_docs and deps.is_interactive() and not ui.confirm(
-        "Re-init replaces this repo's feature docs (a backup goes to archive/; "
-        "recorded decisions are kept). Continue? [Y/n] "
-    ):
-        return 1
-    backup = init_agent.backup_existing(p)
-    if backup:
-        ui.say("saved", f"previous feature docs in {ui.tilde(backup)}/")
-    return 0 if init_agent.run(p) else 1
+    from hippo import recovery, sync
+
+    with sync.Lock():
+        p.validate_tree()
+        recovery.ensure_clear(p)
+        deps.require_claude_login()
+        has_docs = any((p.dir / "features").glob("*/feature.json"))
+        if has_docs and deps.is_interactive() and not ui.confirm(
+            "Re-init replaces this repo's feature docs (a backup goes to archive/; "
+            "recorded decisions are kept). Continue? [Y/n] "
+        ):
+            return 1
+        return 0 if init_agent.reinit(p) else 1
 
 
 def _existing_memory(repo: Path, remote: str | None, args) -> Project | None:
@@ -79,6 +82,7 @@ def _existing_memory(repo: Path, remote: str | None, args) -> Project | None:
         p = Project(args.reuse, repo)
         if not p.meta_file.exists():
             raise HippoError(f"no Hippo memory with uuid {args.reuse} in {paths.projects_dir()}")
+        p.validate_tree(check_binding=False)  # --reuse explicitly authorizes rebinding.
         return p
     if args.new or not remote:
         return None
@@ -112,18 +116,20 @@ def _still_linked(p: Project) -> bool:
 
 
 def _reuse(p: Project, repo: Path, remote: str | None, branch: str) -> None:
+    p.validate_tree(check_binding=False)
+    meta = p.meta(check_binding=False)
     for d in project.SUBDIRS:
-        (p.dir / d).mkdir(parents=True, exist_ok=True)
-    meta = p.meta()
+        paths.validate_managed(p.dir / d).mkdir(parents=True, exist_ok=True)
     meta.update(repo_path=str(repo), remote_url=remote, default_branch=branch)
+    p.repo = repo
     p.save_meta(meta)
 
 
 def _create(repo: Path, remote: str | None, branch: str) -> Project:
     p = Project(str(uuidlib.uuid4()), repo)
     for d in project.SUBDIRS:
-        (p.dir / d).mkdir(parents=True)
-    (p.dir / "needs-review.json").write_text("[]\n")
+        paths.validate_managed(p.dir / d).mkdir(parents=True)
+    paths.validate_managed(p.dir / "needs-review.json").write_text("[]\n")
     p.save_meta({
         "uuid": p.uuid,
         "repo_path": str(repo),

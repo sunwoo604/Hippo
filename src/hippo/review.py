@@ -16,6 +16,7 @@ A dismissed item is never reopened, so the same finding isn't raised again.
 """
 
 import argparse
+import copy
 import json
 import os
 from datetime import date, timedelta
@@ -23,7 +24,7 @@ from pathlib import Path
 
 from hippo import features, ui
 from hippo.errors import HippoError
-from hippo.fsutil import atomic_write_text
+from hippo.fsutil import atomic_write_text, project_write_lock
 from hippo.project import resolve
 
 FILE = "needs-review.json"
@@ -37,9 +38,11 @@ def load(memory_dir: Path) -> list[dict]:
         return []
     try:
         items = json.loads(f.read_text())
-    except json.JSONDecodeError:
-        return []
-    return items if isinstance(items, list) else []
+    except json.JSONDecodeError as e:
+        raise HippoError(f"cannot read review items at {f}; existing contents were kept: {e}") from e
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise HippoError(f"invalid review items at {f}; existing contents were kept")
+    return items
 
 
 def save(memory_dir: Path, items: list[dict]) -> None:
@@ -64,6 +67,11 @@ def _close(item: dict, status: str) -> None:
 
 
 def reconcile(memory_dir: Path, found: list[dict], checkable: set[str]) -> list[dict]:
+    with project_write_lock(memory_dir.name):
+        return _reconcile(memory_dir, found, checkable)
+
+
+def _reconcile(memory_dir: Path, found: list[dict], checkable: set[str]) -> list[dict]:
     """Merge code-detected findings into the file and close what's no longer true.
 
     `found`: items with kind/path(/feature)/detail(/files/commits).
@@ -71,6 +79,7 @@ def reconcile(memory_dir: Path, found: list[dict], checkable: set[str]) -> list[
     Returns the items newly opened (or reopened).
     """
     items = load(memory_dir)
+    before = copy.deepcopy(items)
     key = lambda i: (i.get("kind"), i.get("feature"), i.get("path"))
     by_key = {key(i): i for i in items if i.get("kind") != "agent"}
     found_keys = set()
@@ -90,7 +99,8 @@ def reconcile(memory_dir: Path, found: list[dict], checkable: set[str]) -> list[
         else:
             for field in ("files", "commits"):
                 if field in new:
-                    old[field] = sorted(set(old.get(field, [])) | set(new[field]))
+                    old[field] = (sorted(set(new[field])) if new.get("kind") == "unnoted"
+                                  else sorted(set(old.get(field, [])) | set(new[field])))
             old["detail"] = new["detail"]
             if old["status"] == "resolved":
                 old["status"] = "open"
@@ -99,6 +109,8 @@ def reconcile(memory_dir: Path, found: list[dict], checkable: set[str]) -> list[
     for item in items:
         if item.get("status") == "open" and item.get("kind") in checkable and key(item) not in found_keys:
             _close(item, "resolved")
+    from hippo import recovery
+    recovery.track_review_changes(resolve(memory_dir), before, items)
     save(memory_dir, items)
     return opened
 
@@ -117,15 +129,25 @@ def run_add(args: argparse.Namespace) -> int:
     if args.feature and not features.feature_file(p.dir, args.feature).exists():
         raise HippoError(f"no feature named '{args.feature}'. Leave out --feature if this is "
                          f"about code no feature covers yet.")
-    items = load(p.dir)
+    from hippo import recovery
+    if recovery.queue_review(p, args.feature, detail):
+        ui.say("queued", f"review after this batch succeeds: {detail}")
+        return 0
+    with project_write_lock(p.uuid):
+        p.meta()
+        return _add(p.dir, args.feature, detail)
+
+
+def _add(memory_dir: Path, feature: str | None, detail: str) -> int:
+    items = load(memory_dir)
     for i in items:
-        if i.get("kind") == "agent" and i.get("detail") == detail and i.get("feature") == args.feature:
+        if i.get("kind") == "agent" and i.get("detail") == detail and i.get("feature") == feature:
             ui.say("exists", f"{i['id']} already says this")
             return 0
     item = {"id": _next_id(items), "created": date.today().isoformat(), "kind": "agent",
-            "feature": args.feature, "path": None, "detail": detail, "status": "open"}
+            "feature": feature, "path": None, "detail": detail, "status": "open"}
     items.append(item)
-    save(p.dir, items)
+    save(memory_dir, items)
     ui.say("added", f"{item['id']}: {detail}")
     return 0
 
@@ -134,19 +156,25 @@ def run_done(args: argparse.Namespace) -> int:
     if os.environ.get("HIPPO_AGENT"):
         raise HippoError("only the user dismisses review items.")
     p = resolve(Path.cwd())
-    items = load(p.dir)
+    with project_write_lock(p.uuid):
+        p.meta()
+        return _done(p.dir, args.ids)
+
+
+def _done(memory_dir: Path, ids: list[str]) -> int:
+    items = load(memory_dir)
     by_id = {i.get("id"): i for i in items}
-    unknown = [x for x in args.ids if x not in by_id]
+    unknown = [x for x in ids if x not in by_id]
     if unknown:
         raise HippoError(f"no review item {', '.join(unknown)}",
                          next_steps=["Run `hippo open --review` to list them."])
-    for x in args.ids:
+    for x in ids:
         if by_id[x]["status"] == "open":
             _close(by_id[x], "dismissed")
             ui.say("dismissed", f"{x}: {by_id[x]['detail']}")
         else:
             ui.say("ok", f"{x} is already {by_id[x]['status']}")
-    save(p.dir, items)
+    save(memory_dir, items)
     return 0
 
 

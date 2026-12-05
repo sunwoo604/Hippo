@@ -40,15 +40,15 @@ def plist_file() -> Path:
 
 
 def marker_file() -> Path:
-    return paths.root() / "state" / "last-scheduled-run"
+    return paths.validate_managed(paths.root() / "state" / "last-scheduled-run")
 
 
 def outcome_file() -> Path:
-    return paths.root() / "state" / "last-scheduled-outcome.json"
+    return paths.validate_managed(paths.root() / "state" / "last-scheduled-outcome.json")
 
 
 def launchd_log() -> Path:
-    return paths.logs_dir() / "launchd.log"
+    return paths.validate_managed(paths.logs_dir() / "launchd.log")
 
 
 def parse_time(value: str) -> tuple[int, int]:

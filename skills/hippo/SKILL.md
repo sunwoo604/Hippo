@@ -40,5 +40,10 @@ These are safe to run and show the user:
 ## While working in a linked repo
 
 The memory arrives at session start. Don't edit files in the memory folder.
-When Hippo's hook asks for a patch note, follow its instructions; record a
-decision only if the user explicitly agreed to it in this session.
+Save a patch note when a meaningful task is clearly complete or the user
+confirms it, including confirmation without another file edit. Use the session
+ID supplied in Hippo's context and explicit `--file` arguments for the files
+the note documents. Several tasks in one session can produce several notes.
+When Hippo's hook reminds you, follow its instructions; defer while work is
+ongoing. Record a decision only if the user explicitly agreed to it in this
+session.

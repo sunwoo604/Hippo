@@ -262,7 +262,8 @@ def test_huge_doc_is_truncated(mem, fake_claude, agent_does, monkeypatch):
 
 def test_all_skips_missing_repo(mem, agent_does, home, capsys):
     reg = home / "agent-memory/projects.json"
-    entries = json.loads(reg.read_text()) + [{"uuid": "gone", "repo_path": "/nowhere/old-repo"}]
+    entries = json.loads(reg.read_text()) + [{"uuid": "00000000-0000-4000-8000-000000000001",
+                                            "repo_path": "/nowhere/old-repo"}]
     reg.write_text(json.dumps(entries))
     note(mem)
     agent_does()

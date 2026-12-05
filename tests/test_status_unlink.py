@@ -100,20 +100,22 @@ def test_unlink_a_deleted_repo_from_anywhere(mem, git_repo, tmp_path, monkeypatc
 def test_unlink_by_uuid_prefix_leaves_a_relinked_repo_alone(mem, git_repo, tmp_path, monkeypatch):
     """The repo now points at other memory: archive the old one, don't touch the repo."""
     old = uuid_of(mem)
-    (git_repo / ".hippo").write_text(json.dumps({"uuid": "other"}))
+    other = "22222222-2222-4222-8222-222222222222"
+    (git_repo / ".hippo").write_text(json.dumps({"uuid": other}))
     monkeypatch.chdir(tmp_path)
     assert main(["unlink", old[:8], "--yes"]) == 0
-    assert json.loads((git_repo / ".hippo").read_text()) == {"uuid": "other"}
+    assert json.loads((git_repo / ".hippo").read_text()) == {"uuid": other}
     assert (git_repo / ".claude/settings.local.json").exists()
     assert not mem.exists()
 
 
 def test_unlink_ambiguous_or_unknown_name(mem, git_repo, tmp_path, monkeypatch, capsys):
-    registry.save(registry.load() + [{"uuid": "abcd-2", "repo_path": str(tmp_path / "x/repo")}])
+    other = "22222222-2222-4222-8222-222222222222"
+    registry.save(registry.load() + [{"uuid": other, "repo_path": str(tmp_path / "x/repo")}])
     monkeypatch.chdir(tmp_path)
     assert main(["unlink", "repo", "--yes"]) == 1
     err = capsys.readouterr().err
-    assert "more than one linked repo matches 'repo'" in err and "hippo unlink abcd-2" in err
+    assert "more than one linked repo matches 'repo'" in err and f"hippo unlink {other}" in err
     assert main(["unlink", "nope", "--yes"]) == 1
     assert "no linked repo called 'nope'" in capsys.readouterr().err
     assert mem.exists()

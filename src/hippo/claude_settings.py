@@ -17,7 +17,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from hippo import paths
+from hippo import commands, paths
 from hippo.fsutil import atomic_write_text
 
 # Claude Code event -> (hippo _hook name, timeout in seconds)
@@ -26,24 +26,46 @@ EVENTS = {
     "Stop": ("stop", 30),
     "SessionEnd": ("session-end", 10),
 }
-HIPPO_HOOK = re.compile(r"hippo[\"']?\s+_hook\s")
-HIPPO_RULE = re.compile(r"^Bash\(.*hippo patch new \*\)$")
 SETTINGS = Path(".claude") / "settings.local.json"
 
 
 def spec() -> dict:
-    launcher = paths.launcher()
-    return {event: [{"hooks": [{"type": "command", "command": f"{launcher} _hook {name}",
+    return {event: [{"hooks": [{"type": "command",
+                                "command": commands.shell(commands.hippo("_hook", name)),
                                 "timeout": timeout}]}]
             for event, (name, timeout) in EVENTS.items()}
 
 
 def allow_rule() -> str:
-    return f"Bash({paths.launcher()} patch new *)"
+    return commands.bash_rule(commands.hippo("patch", "new"))
 
 
 def settings_file(repo: Path) -> Path:
     return repo / SETTINGS
+
+
+def _hippo_command(text: str, tail: tuple[str, ...]) -> bool:
+    """Recognize our generated commands, including old unquoted absolute paths."""
+    try:
+        argv = commands.literal_argv(text)
+    except ValueError:
+        return False
+    if len(argv) == len(tail) + 1 and Path(argv[0]).name == "hippo" and tuple(argv[1:]) == tail:
+        return True
+    # Before quoting was fixed, a launcher under a home with spaces was written
+    # literally. Only accept that exact legacy shape, not a command mentioning it.
+    legacy = r"/[^\n\r;&|<>`$'\"*?\[\]{}]+/hippo " + re.escape(" ".join(tail))
+    return re.fullmatch(legacy, text) is not None
+
+
+def _hippo_hook(text: str) -> bool:
+    return any(_hippo_command(text, ("_hook", name)) for name, _ in EVENTS.values())
+
+
+def _hippo_rule(text: str) -> bool:
+    if not text.startswith("Bash(") or not text.endswith(" *)"):
+        return False
+    return _hippo_command(text[5:-3], ("patch", "new"))
 
 
 def _without_hippo(settings: dict) -> dict:
@@ -53,7 +75,7 @@ def _without_hippo(settings: dict) -> dict:
         kept = []
         for group in hooks[event]:
             group = {**group, "hooks": [h for h in group.get("hooks", [])
-                                        if not HIPPO_HOOK.search(h.get("command", ""))]}
+                                        if not _hippo_hook(h.get("command", ""))]}
             if group["hooks"]:
                 kept.append(group)
         if kept:
@@ -64,7 +86,7 @@ def _without_hippo(settings: dict) -> dict:
         del new["hooks"]
     perms = new.get("permissions", {})
     if "allow" in perms:
-        perms["allow"] = [r for r in perms["allow"] if not HIPPO_RULE.match(r)]
+        perms["allow"] = [r for r in perms["allow"] if not _hippo_rule(r)]
         if not perms["allow"]:
             del perms["allow"]
     if "permissions" in new and not perms:
@@ -125,5 +147,8 @@ def remove(repo: Path) -> tuple[str, str]:
 
 def _backup(f: Path, repo: Path) -> None:
     d = paths.backups_dir()
+    dest = paths.validate_managed(
+        d / f"{repo.name}-settings.local-{datetime.now():%Y-%m-%dT%H%M%S}.json"
+    )
     d.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(f, d / f"{repo.name}-settings.local-{datetime.now():%Y-%m-%dT%H%M%S}.json")
+    shutil.copy2(f, dest)

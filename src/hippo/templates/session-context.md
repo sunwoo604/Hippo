@@ -2,6 +2,19 @@
 
 This repository is linked to Hippo. Its memory is in {{memory_dir}}/.
 
+## Recording completed work
+- Use `{{patch_command}}` to save a meaningful completed task's note. Keep the
+  session and generation flags when present so the note belongs to this capture.
+- Add --file for each file this note actually documents. Feature names and commit
+  references alone do not claim file coverage; never claim all dirty files by default.
+- Defer notes while debugging or awaiting feedback. When the task later completes
+  or the user confirms it, save the note even if no further files changed; the
+  hook does not repeatedly remind you about unchanged pending work.
+- One session can have several completed tasks and notes. Do not repeat work
+  already recorded, and record decisions only when the user explicitly agreed.
+- Describe only this task's scope. An ambiguous overlap warning means the note
+  was saved but the shared file remains pending; a file hash cannot prove authorship.
+
 ## Features
 {{features}}
 
@@ -16,6 +29,3 @@ These describe recent changes the feature docs don't include yet.
   features/<slug>/decisions.json. Those are choices the user explicitly agreed to.
 - Read an unmerged patch note (patches/<file>) when its features overlap your task.
 - Never edit anything in the memory folder; Hippo's daily job updates it.
-- When you finish a task that changed code, Hippo will ask you to record a patch
-  note with `{{hippo}} patch new`. Record a decision in it only if the user
-  explicitly agreed to it.

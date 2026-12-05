@@ -38,6 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("sync", help="fold patch notes into the feature docs now")
     p.add_argument("--all", action="store_true", help="sync every linked project")
+    p.add_argument("--recover", action="store_true",
+                   help="restore this project's interrupted batch without starting an agent")
     p.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)  # the daily job
     p.set_defaults(func=sync.run)
 

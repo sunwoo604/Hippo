@@ -1,10 +1,13 @@
 import json
 import shutil
+import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from hippo.cli import main
+from hippo import claude_settings, commands
 
 REPO = Path(__file__).parent.parent
 
@@ -123,3 +126,41 @@ def test_skill_has_frontmatter():
     text = (REPO / "skills" / "hippo" / "SKILL.md").read_text()
     assert text.startswith("---\nname: hippo\ndescription: ")
     assert "Never run `hippo link` yourself" in text
+
+
+def test_quoted_hook_executes_and_settings_remain_idempotent(tmp_path, monkeypatch):
+    launcher = tmp_path / "Jane Doe's home" / "hippo"
+    launcher.parent.mkdir()
+    launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    launcher.chmod(0o755)
+    monkeypatch.setattr("hippo.paths.launcher", lambda: launcher)
+    settings = claude_settings.with_hippo({})
+    hook = hippo_commands(settings, "Stop")[0]
+    assert shlex.split(hook) == [str(launcher), "_hook", "stop"]
+    result = subprocess.run(["/bin/sh", "-c", hook], capture_output=True, text=True,
+                            check=True, env={})
+    assert result.stdout.splitlines() == ["_hook", "stop"]
+    assert settings["permissions"]["allow"] == [commands.bash_rule(commands.hippo("patch", "new"))]
+    assert claude_settings.with_hippo(settings) == settings
+    assert claude_settings._without_hippo(settings) == {}
+
+
+def test_refresh_recognizes_legacy_unquoted_launcher_with_spaces(monkeypatch, tmp_path):
+    old = "/old/Jane Doe/agent-memory/bin/hippo"
+    data = {
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": f"{old} _hook stop"}]}]},
+        "permissions": {"allow": [f"Bash({old} patch new *)"]},
+    }
+    monkeypatch.setattr("hippo.paths.launcher", lambda: tmp_path / "New Home" / "hippo")
+    updated = claude_settings.with_hippo(data)
+    assert "/old/" not in json.dumps(updated)
+    assert len(hippo_commands(updated, "Stop")) == 1
+    assert len(updated["permissions"]["allow"]) == 1
+
+
+def test_user_commands_merely_mentioning_hippo_are_preserved():
+    mine = {
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo 'hippo _hook stop'"}]}]},
+        "permissions": {"allow": ["Bash(echo hippo patch new *)"]},
+    }
+    assert claude_settings._without_hippo(claude_settings.with_hippo(mine)) == mine

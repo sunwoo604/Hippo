@@ -30,14 +30,13 @@ import fnmatch
 import json
 import os
 import re
-import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
-from hippo import features, git, ui
+from hippo import capture, features, git, paths, ui
 from hippo.errors import HippoError
-from hippo.fsutil import atomic_write_text
+from hippo.fsutil import project_write_lock, publish_text_exclusive
 from hippo.memory import Memory
 from hippo.project import Project, resolve
 
@@ -168,17 +167,11 @@ def validate(feature_args: list[str], new_args: list[tuple[str, str]], body: str
 
 # --- git ----------------------------------------------------------------------
 
-def _git(repo: Path, *args: str) -> str | None:
-    r = subprocess.run(["git", *args], cwd=repo, stdin=subprocess.DEVNULL,
-                       capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else None
-
-
 def resolve_commits(repo: Path, values: list[str]) -> tuple[list[str], list[str]]:
     hashes, errors = [], []
     for v in values:
         for h in filter(None, (x.strip() for x in v.split(","))):
-            short = _git(repo, "rev-parse", "--short=7", "--verify", "--quiet", f"{h}^{{commit}}")
+            short = git.short_commit(repo, h)
             if short is None:
                 errors.append(f"--commit '{h}' isn't a commit in this repo")
             elif short not in hashes:
@@ -188,47 +181,12 @@ def resolve_commits(repo: Path, values: list[str]) -> tuple[list[str], list[str]
 
 def _author(repo: Path) -> str:
     """Git's own author name (honours GIT_AUTHOR_NAME as well as user.name)."""
-    ident = _git(repo, "var", "GIT_AUTHOR_IDENT") or ""
-    return ident.split(" <")[0].strip() or "unknown"
+    return git.author(repo)
 
 
 def changed_files(repo: Path, commits: list[str]) -> set[str]:
     """Files touched by the given commits plus anything uncommitted."""
-    files = set()
-    for c in commits:
-        out = _git(repo, "show", "--name-only", "--format=", c)
-        files |= set(filter(None, (out or "").splitlines()))
-    # Plain name lists, not `status --porcelain`: its leading status columns are
-    # fragile to parse (stripping the output shifts the first line's path).
-    tracked = _git(repo, "diff", "--name-only", "HEAD")
-    if tracked is None:  # no commits yet
-        tracked = "\n".join(filter(None, (_git(repo, "diff", "--name-only"),
-                                          _git(repo, "diff", "--name-only", "--cached"))))
-    untracked = _git(repo, "ls-files", "--others", "--exclude-standard") or ""
-    files |= set(filter(None, tracked.splitlines() + untracked.splitlines()))
-    return files
-
-
-NOTED_FILES = "noted-files.json"
-
-
-def noted_content(memory_dir: Path) -> dict[str, dict[str, str]]:
-    """path -> {blob id the file had when a note was written: note file name}."""
-    f = memory_dir / NOTED_FILES
-    try:
-        return json.loads(f.read_text()) if f.exists() else {}
-    except json.JSONDecodeError:
-        return {}
-
-
-def record_content(memory_dir: Path, blobs: dict[str, str], note_name: str) -> None:
-    """Remember what each changed file looked like when this note was written, so a
-    commit made later with exactly that content counts as explained by the note
-    (committed after the session, rebased, cherry-picked or squash-merged)."""
-    noted = noted_content(memory_dir)
-    for path, blob in blobs.items():
-        noted.setdefault(path, {})[blob] = note_name
-    atomic_write_text(memory_dir / NOTED_FILES, json.dumps(noted, indent=1, sort_keys=True) + "\n")
+    return git.changed_files(repo, commits)
 
 
 def owners(path: str, feats: list[features.Feature]) -> set[str]:
@@ -241,7 +199,7 @@ def owners(path: str, feats: list[features.Feature]) -> set[str]:
 def frontmatter(meta: dict) -> str:
     lines = ["---"]
     for key, value in meta.items():
-        lines.append(f"{key}: [{', '.join(value)}]" if isinstance(value, list) else f"{key}: {value}")
+        lines.append(f"{key}: {json.dumps(value, ensure_ascii=True)}")
     return "\n".join(lines + ["---"])
 
 
@@ -258,7 +216,8 @@ def render(meta: dict, sections: dict[str, list[str]], new_args: list[tuple[str,
 def target_file(patches_dir: Path, now: datetime) -> Path:
     stem = now.strftime("%Y-%m-%dT%H%M%S")
     f, n = patches_dir / f"{stem}.md", 2
-    while f.exists():
+    archived = patches_dir.parent / "archive" / "patches"
+    while f.exists() or (archived / f.name).exists():
         f, n = patches_dir / f"{stem}-{n}.md", n + 1
     return f
 
@@ -269,8 +228,15 @@ def run_new(args: argparse.Namespace) -> int:
     if sys.stdin.isatty():
         raise HippoError("pipe the note's body on stdin, e.g. hippo patch new --feature auth <<'EOF' ... EOF")
     p: Project = resolve(Path.cwd())
-    mem = Memory(p.dir)
     body = sys.stdin.read()
+    with project_write_lock(p.uuid):
+        return _save(p, args, body)
+
+
+def _save(p: Project, args: argparse.Namespace, body: str) -> int:
+    p.validate_tree()
+    p.meta()  # an unlink may have completed while this writer waited for the lock
+    mem = Memory(p.dir)
     feature_args = args.feature or []
     new_args = [tuple(x) for x in args.new_feature or []]
 
@@ -284,28 +250,47 @@ def run_new(args: argparse.Namespace) -> int:
         )
 
     named = feature_args + [s for s, _ in new_args]
+    evidence, touched = capture.prepare(p, args.file or [], commits, args.session, args.session_run)
     now = datetime.now()
     meta = {
         "author": _author(p.repo),
         "created_at": now.isoformat(timespec="seconds"),
         "commits": commits,
         "features": named,
+        "note_id": evidence["note_id"],
+        "capture": evidence,
     }
     if new_args:
         meta["new_features"] = [s for s, _ in new_args]
-    target = target_file(p.dir / "patches", now)
-    atomic_write_text(target, render(meta, sections, new_args))
-    touched = changed_files(p.repo, commits)
-    record_content(p.dir, git.blob_hashes(p.repo, touched), target.name)
+    if args.session is not None:
+        meta["session_id"] = args.session
+    text = render(meta, sections, new_args)
+    while True:
+        target = paths.validate_managed(target_file(p.dir / "patches", now))
+        try:
+            publish_text_exclusive(target, text)
+            break
+        except FileExistsError:
+            continue  # an independent writer reserved that exact name first
+        except OSError as e:
+            raise HippoError(f"patch note was not saved: {e}",
+                             next_steps=["Fix the filesystem error, then retry the note command."]) from e
     ui.say("created", f"patches/{target.name} (features: {', '.join(named)})")
+    if not args.file:
+        ui.say("warning", "no --file scope: note saved, but no file changes marked as covered. "
+                          "Include --file for each file the note documents.")
+    if evidence["uncertain_files"]:
+        ui.say("warning", "note saved; ownership is uncertain for preexisting or overlapping "
+                          "changes, so these files remain pending: "
+                          + ", ".join(repr(p) for p in evidence["uncertain_files"]))
 
     feats = mem.features()[0]
     missed = {}
     for path in sorted(touched):
         for slug in owners(path, feats) - set(named):
             missed.setdefault(slug, []).append(path)
-    for slug, paths in missed.items():
-        shown = ", ".join(paths[:3]) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
+    for slug, missed_paths in missed.items():
+        shown = ", ".join(missed_paths[:3]) + (f" and {len(missed_paths) - 3} more" if len(missed_paths) > 3 else "")
         ui.say("warning", f"{shown} changed and belong to '{slug}', which this note doesn't name. "
                           f"If '{slug}' really changed, write another note for it.")
     return 0
@@ -321,4 +306,8 @@ def add_parser(sub) -> None:
                    help="a brand-new feature created in this session (repeatable)")
     n.add_argument("--commit", "--commits", action="append", metavar="HASH",
                    help="commit you made (repeatable or comma-separated)")
+    n.add_argument("--session", metavar="ID", help="originating session ID from Hippo's hook")
+    n.add_argument("--session-run", metavar="ID", help="session generation supplied by Hippo's hook")
+    n.add_argument("--file", action="append", metavar="PATH",
+                   help="repository-relative file this note documents (repeatable, literal path)")
     n.set_defaults(func=run_new)

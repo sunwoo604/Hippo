@@ -238,8 +238,9 @@ def test_new_flag(recloned):
 
 def test_reuse_unknown_uuid(installed, git_repo, monkeypatch, capsys):
     monkeypatch.chdir(git_repo)
-    assert link("--reuse", "nope") == 1
-    assert "no Hippo memory with uuid nope" in capsys.readouterr().err
+    unknown = "11111111-1111-4111-8111-111111111111"
+    assert link("--reuse", unknown) == 1
+    assert f"no Hippo memory with uuid {unknown}" in capsys.readouterr().err
 
 
 def test_live_clone_not_offered(installed, git_repo, tmp_path, monkeypatch):

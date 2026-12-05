@@ -41,14 +41,19 @@ Hippo's hooks to the repo's `.claude/settings.local.json`.
 ## How it works
 
 1. **`hippo link`** in a repo: an agent reads the code and writes a doc per feature.
-2. **Every Claude Code session** in that repo starts with that memory, and ends by
-   saving a short patch note of what changed and why.
+2. **Claude Code sessions** in that repo load project memory. Hippo's hooks remind
+   the agent to record meaningful completed work and why it changed.
 3. **Every night** (or on `hippo sync`) the patch notes, and any commits made
    without a session, are folded into the feature docs.
 
 Everything lives in `~/agent-memory/`; nothing is added to your repo except a
 gitignored `.hippo` file and Hippo's hooks in the gitignored
 `.claude/settings.local.json`.
+
+The MVP serves one person on one machine. Notes capture completed tasks; feature
+docs are refreshed by sync. The [MVP contract](docs/mvp-contract.md) defines the
+target behavior, scope boundaries, and remaining acceptance checks. Broader
+features remain in the [post-MVP backlog](post_mvp/README.md).
 
 ## Commands
 
@@ -104,11 +109,24 @@ Use it when:
 ### `hippo sync`
 Folds patch notes and commits made without a session into the feature docs
 now, instead of waiting for the night. Changes are checked afterwards and
-undone if anything looks wrong; failed work is retried next time.
+ordinary failures restore the current batch for retry. Completed earlier batches
+stay completed. If a process is interrupted, Hippo reports the unfinished batch
+instead of blindly replaying it.
 
 | Option | Does |
 | --- | --- |
 | `--all` | Every linked repo, from any folder |
+| `--recover` | Restore this repo's interrupted sync or reinit batch; does not run an agent |
+
+After recovery, run `hippo sync` or `hippo link --reinit` again. Recovery keeps
+notes captured during the failed run. It refuses to overwrite batch inputs that
+were changed after interruption and retains the backup for inspection.
+
+Git catch-up processes a bounded backlog over successive runs, including merge
+changes. Successfully accounted-for code closes its missing-note marker without
+asking you to reconstruct the conversation. Unprocessed changes remain pending;
+only unresolved memory questions need review. See the
+[Phase 3 verification record](docs/phase3-verification.md) for recovery limits.
 
 Use it when:
 - you want the docs current right now, e.g. before a big task in a fresh session
@@ -163,6 +181,19 @@ through a command that validates it (agents can't edit Hippo's files directly).
 | `hippo feature set` | init and sync agents | Creates or updates a feature's `feature.json` |
 | `hippo decision add` / `supersede` | sync agent | Records a decision you agreed to in a session, or marks an old one replaced |
 | `hippo review add` | sync agent | Flags something that needs your judgment |
+
+A coding session can save several notes, one for each meaningful completed task.
+Its generated note command carries the session identity and uses repeatable
+`--file` arguments to name the files being documented. A note only certifies
+those file versions; naming a feature or commit alone does not cover every
+change in the repository. Notes without file scope still save, with a warning
+that they do not automatically mark changes as covered.
+
+If a task finishes after a later confirmation with no additional edit, the
+agent should save the note then. The hook avoids repeating reminders about
+unchanged work; it cannot independently judge task completion. See the
+[Phase 2 verification record](docs/phase2-verification.md) for compatibility and
+overlapping-session behavior.
 
 ## Daily sync
 

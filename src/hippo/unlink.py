@@ -18,6 +18,7 @@ from pathlib import Path
 
 from hippo import claude_settings, deps, git, paths, project, registry, ui
 from hippo.errors import HippoError
+from hippo.fsutil import project_write_lock
 from hippo.project import Project
 
 
@@ -29,13 +30,15 @@ def run(args: argparse.Namespace) -> int:
     name = repo.name
     linked_here = project.dot_uuid(repo) == uuid  # only touch the repo if it's linked to this memory
     dest = _archive_dest(name, uuid) if p.dir.is_dir() else None
+    _preflight(p, dest)
 
     if not args.yes and not _confirmed(p, name, linked_here, dest):
         ui.say("skipped", "nothing changed")
         return 1
 
     from hippo.sync import Lock, log  # not while a sync is writing this memory
-    with Lock():
+    with Lock(), project_write_lock(uuid):
+        leftovers = _preflight(p, dest)
         if linked_here:
             status, detail = claude_settings.remove(repo)
             ui.say(status, f"{ui.tilde(claude_settings.settings_file(repo))}: {detail}")
@@ -48,7 +51,7 @@ def run(args: argparse.Namespace) -> int:
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(p.dir), str(dest))
             ui.say("archived", f"memory -> {ui.tilde(dest)}/")
-        for leftover in [paths.root() / "state" / uuid, *(paths.root() / "tmp").glob(f"{uuid}-*")]:
+        for leftover in leftovers:
             shutil.rmtree(leftover, ignore_errors=True)
         log(name, uuid, f"unlinked; memory archived to {dest}" if dest else "unlinked")
 
@@ -90,8 +93,30 @@ def _target(arg: str | None) -> tuple[str, Path]:
 
 
 def _archive_dest(name: str, uuid: str) -> Path:
+    paths.validate_uuid(uuid)
     base = paths.archived_projects_dir() / f"{name}-{datetime.now():%Y-%m-%d}-{uuid[:8]}"
-    return base if not base.exists() else base.with_name(f"{base.name}-{datetime.now():%H%M%S}")
+    dest, n = base, 2
+    while paths.validate_managed(dest).exists():
+        dest = base.with_name(f"{base.name}-{n}")
+        n += 1
+    return dest
+
+
+def _preflight(p: Project, dest: Path | None) -> list[Path]:
+    """Check every managed unlink target before changing hooks or the registry."""
+    p.validate_tree()
+    for entry in registry.load():
+        if entry["uuid"] == p.uuid and Path(entry["repo_path"]).resolve() != p.repo.resolve():
+            raise HippoError(f"registry binds memory {p.uuid} to {entry['repo_path']}, not {p.repo}.")
+    if dest is not None:
+        paths.validate_managed(dest, recursive=True)
+    state = paths.validate_managed(paths.root() / "state" / p.uuid, recursive=True)
+    tmp = paths.validate_managed(paths.root() / "tmp")
+    leftovers = [state, *tmp.glob(f"{p.uuid}-*")]
+    for leftover in leftovers:
+        paths.validate_managed(leftover, recursive=True)
+    paths.validate_managed(paths.logs_dir() / f"{datetime.now():%Y-%m-%d}.log")
+    return leftovers
 
 
 def _confirmed(p: Project, name: str, linked_here: bool, dest: Path | None) -> bool:

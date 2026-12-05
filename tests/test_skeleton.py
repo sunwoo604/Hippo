@@ -32,7 +32,8 @@ def test_paths_follow_home(home):
     assert paths.root() == home / "agent-memory"
     assert paths.launcher() == home / "agent-memory" / "bin" / "hippo"
     assert paths.local_bin_link() == home / ".local" / "bin" / "hippo"
-    assert paths.project_dir("abc") == home / "agent-memory" / "projects" / "abc"
+    uuid = "11111111-1111-4111-8111-111111111111"
+    assert paths.project_dir(uuid) == home / "agent-memory" / "projects" / uuid
 
 
 def test_fake_claude_records_calls(fake_claude, tmp_path):
