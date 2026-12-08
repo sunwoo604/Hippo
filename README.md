@@ -16,14 +16,14 @@ job is supported in macOS only at the moment.
 ### As a Claude Code plugin (recommended)
 
 ```bash
-claude plugin install hippo --marketplace OWNER/hippo
+claude plugin install hippo --marketplace sunwoo604/Hippo
 ```
 
 On older Claude Code versions without `--marketplace`, run these two commands in
 a Claude Code session instead:
 
 ```
-/plugin marketplace add OWNER/hippo
+/plugin marketplace add sunwoo604/Hippo
 /plugin install hippo@hippo
 ```
 
@@ -33,18 +33,20 @@ ships the `hippo` command and the Hippo skill, so no pip install is needed.
 ### As a standalone CLI
 
 ```bash
-pipx install git+https://github.com/OWNER/hippo
+pipx install git+https://github.com/sunwoo604/Hippo
 hippo install
 ```
 
-`pip install git+https://github.com/OWNER/hippo` inside a virtualenv works too.
+`pip install git+https://github.com/sunwoo604/Hippo` inside a virtualenv works too.
 
 Either way, run `hippo link` in each repo you want Hippo to remember. That adds
 Hippo's hooks to the repo's `.claude/settings.local.json`.
 
 ## How it works
 
-1. **`hippo link`** in a repo: an agent reads the code and writes a doc per feature.
+1. **`hippo link`** in a repo: one agent maps the system (its parts, how they
+   talk, the main journeys) and lists the features; then a fresh agent documents
+   each feature: its journey, its technical flows step by step, and its internals.
 2. **Claude Code sessions** in that repo load project memory. Hippo's hooks remind
    the agent to record meaningful completed work and why it changed.
 3. **Every night** (or on `hippo sync`) the patch notes, and any commits made
@@ -80,12 +82,27 @@ Use it when:
 
 ### `hippo link`
 Connects the current repo: creates its memory, adds Hippo's hooks for this repo
-only, and runs the init agent to write the first feature docs (a few minutes).
+only, and runs the init agents to write the first memory (a few minutes for a
+small repo, longer for a big one):
+
+1. **Mapping:** one agent works out the parts of the system (frontend, APIs,
+   workers, jobs...), the gates between them, and the main journeys, writes
+   `system.md`, and registers every feature as a *journey* (end to end) or a
+   *component* (one part of a bigger pipeline).
+2. **Features:** a fresh agent per feature (small features share one) writes its
+   technical flows in Hippo's fixed format (`flows.md`), its journey
+   (`overview.md`) and its internals (`technical.md`).
+3. **Checks:** references between features are checked; one agent fixes what's
+   wrong, and anything left becomes a review item.
+
+A repo with no code yet is linked without this step: features come from your
+sessions' patch notes.
 
 | Option | Does |
 | --- | --- |
+| `--read PATH` | A doc the agents must read first, e.g. `docs/architecture.md` (repeatable). It's pasted into every agent's prompt and remembered for `--reinit`. Without it, the repo's README and architecture docs are used |
 | `--no-init` | Link without writing feature docs yet |
-| `--reinit` | Already linked: regenerate the feature docs (old ones are backed up; decisions are kept) |
+| `--reinit` | Already linked: regenerate the feature docs (old ones are backed up; decisions are kept). Add `--read` to change the start-here docs |
 | `--reuse UUID` | Reconnect to existing memory, e.g. after re-cloning the repo |
 | `--new` | Start fresh even if memory for this repo's remote already exists |
 
@@ -93,6 +110,8 @@ Use it when:
 - you start using Hippo in a repo
 - you re-cloned a repo or moved it: Hippo finds the old memory by its remote and offers to reuse it
 - the feature docs drifted badly or the code was restructured: `hippo link --reinit`
+- the repo has an architecture or intro doc the agents should trust first:
+  `hippo link --read docs/architecture.md`
 
 ### `hippo open`
 Shows what Hippo knows about the current repo.
@@ -100,7 +119,8 @@ Shows what Hippo knows about the current repo.
 | Option | Does |
 | --- | --- |
 | *(none)* | Summary: features, unsynced notes, review items |
-| `-f NAME` | One feature's overview and technical notes (add `--decisions` for its decisions) |
+| `-f NAME` | One feature: its kind, key files, flows, overview and technical notes (add `--decisions` for its decisions) |
+| `--system` | How the parts of the repo fit together: parts, gates, journeys (`system.md`) |
 | `--review` | Items that need your judgment (see `hippo review done`) |
 | `--path` | Print only the memory folder's path |
 | `--finder` | Also open the memory folder in Finder |
@@ -183,6 +203,7 @@ through a command that validates it (agents can't edit Hippo's files directly).
 | --- | --- | --- |
 | `hippo patch new` | session agent | Saves the session's patch note (body on stdin) |
 | `hippo feature set` | init and sync agents | Creates or updates a feature's `feature.json` |
+| `hippo flow set` | init agents | Saves a feature's technical flows from a JSON draft, after checking every field, and writes `flows.md` |
 | `hippo decision add` / `supersede` | sync agent | Records a decision you agreed to in a session, or marks an old one replaced |
 | `hippo review add` | sync agent | Flags something that needs your judgment |
 
