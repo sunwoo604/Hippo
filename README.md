@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/hippo_memory_banner.png" alt="Hippo: a cartoon hippo with glasses and a visible brain" width="100%">
+</p>
+
 # Hippo
 
 Persistent, structured project memory for coding agents. Hippo keeps feature
@@ -7,7 +11,7 @@ docs, decisions and session patch notes for each linked repo under
 ## Installation
 
 Requires Python 3.12+ and [Claude Code](https://code.claude.com). The daily sync
-job is macOS-only.
+job is supported in macOS only at the moment.
 
 ### As a Claude Code plugin (recommended)
 
