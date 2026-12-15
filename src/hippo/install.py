@@ -82,6 +82,10 @@ def _schedule_settings(args: argparse.Namespace) -> dict:
     if at is not None:
         hour, minute = schedule.parse_time(at)
         changes["sync_at"] = f"{hour:02d}:{minute:02d}"
+    if getattr(args, "no_auto_link", False):
+        changes["auto_link"] = False
+    elif getattr(args, "auto_link", False):
+        changes["auto_link"] = True
     if getattr(args, "no_schedule", False):
         changes["schedule"] = False
     elif getattr(args, "schedule", False) or at is not None:
@@ -93,6 +97,10 @@ def _setup_schedule(changes: dict) -> None:
     cfg = config.load()
     cfg.update(changes)
     config.save(cfg)
+    if "auto_link" in changes:
+        ui.say("ok", "auto-link is " + ("on: Claude asks once in each unlinked git repo (plugin only)"
+                                        if changes["auto_link"] else
+                                        "off (`hippo install --auto-link` turns it back on)"))
     if not schedule.supported():
         ui.say("note", "daily sync: macOS only for now; run `hippo sync --all` yourself (e.g. from cron)")
         return

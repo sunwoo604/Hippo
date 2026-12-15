@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from hippo import agent, capture, commands, features, git, paths, prompts, recovery, review, source_context
+from hippo import agent, capture, commands, features, flows, git, paths, prompts, recovery, review, source_context
 from hippo.errors import HippoError
 from hippo.fsutil import atomic_write_text, project_write_lock
 from hippo.agent import SECRET_DIRS, SECRET_PATTERNS, abs_rule
@@ -43,8 +43,10 @@ MAX_BATCHES = 3
 DIFF_LINES = 300          # per commit
 BATCH_DIFF_CHARS = 40_000  # after this, later commits in the batch show only their file list
 TOOLS = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"]
+# Review kinds Hippo re-checks every run: open items no longer found are closed.
+CHECKABLE = {"unclaimed", "missing-key-file", "stale-flow", "flow-check"}
 HIPPO_OWNED = ("index.md", "meta.json", "needs-review.json", "noted-files.json",
-               "features/*/feature.json", "features/*/decisions.json",
+               "features/*/feature.json", "features/*/decisions.json", "features/*/flows.md",
                "patches/**", "archive/**", "unnoted/**", recovery.FILE)
 
 # Never documented and never shown to the agent: noise, not features.
@@ -196,7 +198,32 @@ def findings(p: Project, tip: str, branch: str, todo: list[tuple[str, list[str]]
                 found.append({"kind": "missing-key-file", "feature": feat.slug, "path": k.path,
                               "detail": f"[{feat.slug}] key file {k.path} isn't on {branch} "
                                         f"(deleted, renamed, or not merged yet)"})
+    found += flow_findings(p, tip, branch, feats, on_branch)
     return found
+
+
+def flow_findings(p: Project, tip: str, branch: str, feats: list[features.Feature],
+                  on_branch: set[str]) -> list[dict]:
+    """Flow steps pointing at code that isn't on the branch, and broken flow references.
+
+    Checked against the branch tip like key files, so they open and close by themselves.
+    """
+    def read(path: str) -> str | None:
+        try:
+            return git.run(p.repo, "show", f"{tip}:{path}").stdout.decode("utf-8", errors="replace")
+        except git.GitError:
+            return None
+
+    found: dict[tuple, dict] = {}
+    for s in flows.stale(feats, lambda path: path in on_branch, read):
+        item = found.setdefault((s["feature"], s["where"]), {
+            "kind": "stale-flow", "feature": s["feature"], "path": s["where"], "detail": s["detail"]})
+        if item["detail"] != s["detail"]:
+            item["detail"] = f"[{s['feature']}] several flow steps point at `{s['where']}`, which isn't on {branch}"
+    for problem in flows.check(p.dir):
+        slug = problem[1:problem.index("]")] if problem.startswith("[") else None
+        found[(slug, problem)] = {"kind": "flow-check", "feature": slug, "path": problem, "detail": problem}
+    return list(found.values())
 
 
 # --- what the agent gets ----------------------------------------------------------------
@@ -251,20 +278,22 @@ def touched(todo, feats) -> list[str]:
 
 
 def build_prompt(p: Project, todo, feats, branch: str, tip: str, snap: Path) -> str:
-    from hippo.sync import feature_docs  # shared with the notes pass
+    from hippo.sync import feature_docs, system_text  # shared with the notes pass
     index = [l for l in features.render_index(feats).splitlines() if l.startswith("- ")]
     return prompts.render("catch-up.md", memory_dir=str(p.dir), snapshot=str(snap), branch=branch,
                           tip=tip[:7], hippo=commands.shell(commands.hippo()), features="\n".join(index),
+                          system=system_text(p), flow_problems=flows.problems_for_agent(p.dir, snap),
                           feature_docs=feature_docs(p, touched(todo, feats)),
                           commits=describe(p, todo, feats))
 
 
 def bash_prefixes() -> list[commands.Command]:
-    return [commands.hippo("feature", "set"), commands.hippo("review", "add")]
+    return [commands.hippo("feature", "set"), commands.hippo("flow", "set"), commands.hippo("review", "add")]
 
 
 def sandbox(p: Project, snap: Path) -> tuple[list[str], list[str]]:
-    allow = ["Read", "Glob", "Grep", abs_rule("Edit", p.dir, "/features/**")]
+    from hippo.sync import writable  # same write rules as the notes pass
+    allow = ["Read", "Glob", "Grep", *writable(p)]
     allow += [commands.bash_rule(prefix) for prefix in bash_prefixes()]
     deny = agent.secret_denies(p.repo) + agent.secret_denies(snap)
     deny += [abs_rule("Edit", p.dir, f"/{f}") for f in HIPPO_OWNED]
@@ -587,6 +616,8 @@ def run(p: Project, backup, restore, log, say) -> bool:
                     agent.record("catch-up", name, p.uuid, result, commits=len(with_features))
                     p.validate_tree()
                     problems = verify(p, before, snap) if result.ok else [f"catch-up agent: {result.error}"]
+                from hippo.sync import clear_drafts
+                clear_drafts(p)
                 if problems:
                     recovery.rollback(p, restore)
                     say("failed", f"{name}: {problems[0]}{agent.stats(result)}")
@@ -598,7 +629,7 @@ def run(p: Project, backup, restore, log, say) -> bool:
                 features.write_index(p.dir)
                 feats = Memory(p.dir).features()[0]
                 opened += review.reconcile(p.dir, findings(p, cutoff, branch, batch_todo, feats),
-                                           checkable={"unclaimed", "missing-key-file"})
+                                           checkable=CHECKABLE)
                 with project_write_lock(p.uuid):
                     meta = p.meta()
                     meta["last_synced_commit"] = cutoff
@@ -606,6 +637,8 @@ def run(p: Project, backup, restore, log, say) -> bool:
                     p.save_meta(meta)
                 recovery.complete(p)
             except Exception:
+                from hippo.sync import clear_drafts
+                clear_drafts(p)
                 if recovery.read(p) is not None:
                     recovery.rollback(p, restore)
                 raise
@@ -615,7 +648,7 @@ def run(p: Project, backup, restore, log, say) -> bool:
             # Noise, exact note coverage, and visible unclaimed-file findings do
             # not need a model. Reconcile before acknowledging their checkpoint.
             opened += review.reconcile(p.dir, findings(p, cutoff, branch, batch_todo, feats),
-                                       checkable={"unclaimed", "missing-key-file"})
+                                       checkable=CHECKABLE)
             with project_write_lock(p.uuid):
                 meta = p.meta()
                 meta["last_synced_commit"] = cutoff
@@ -631,7 +664,7 @@ def run(p: Project, backup, restore, log, say) -> bool:
                 meta["git_note_sequences"] = sequences
                 p.save_meta(meta)
         opened += review.reconcile(p.dir, findings(p, tip, branch, [], feats),
-                                   checkable={"unclaimed", "missing-key-file"})
+                                   checkable=CHECKABLE)
         archived, pending = reconcile_markers(p, tip, branch, feats)
     covered = len(selected) - len(todo)
     summary = f"{len(selected)} new commit(s) on {branch}: {covered} covered by notes or nothing to document"

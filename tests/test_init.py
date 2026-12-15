@@ -28,15 +28,24 @@ def agent_does(tmp_path, monkeypatch, home):
     """Script what the fake agent does during its run."""
     def script(*actions):
         f = tmp_path / "actions.json"
+        if actions:  # the mapping run must write system.md
+            actions = (system(),) + actions
         f.write_text(json.dumps(list(actions)))
         monkeypatch.setenv("FAKE_CLAUDE_ACTIONS", str(f))
     return script
 
 
-def feature_set(home, slug="auth"):
+SYSTEM = "# repo: system\n\n## Parts\n- one CLI\n\n## Connections\n- none\n\n## Journeys\n- none\n"
+
+
+def system():
+    return {"write": "system.md", "content": SYSTEM}
+
+
+def feature_set(home, slug="auth", kind="component"):
     launcher = home / "agent-memory" / "bin" / "hippo"
     return {"bash": shlex.join([
-        str(launcher), "feature", "set", slug, "--name", "Auth",
+        str(launcher), "feature", "set", slug, "--kind", kind, "--name", "Auth",
         "--summary", "Lets users sign in.",
         "--keyword", "login", "--keyword", "sessions", "--keyword", "tokens",
         "--key-file", "src/auth/login.ts", "login handler",
@@ -64,19 +73,23 @@ def test_link_runs_init(installed, repo, monkeypatch, home, agent_does, capsys):
     assert main(["link"]) == 0
     mem = memory(repo, home)
     assert (mem / "features/auth/feature.json").exists()
-    assert "- auth (Auth): Lets users sign in." in (mem / "index.md").read_text()
+    assert "- auth (Auth) [component]: Lets users sign in." in (mem / "index.md").read_text()
     out = capsys.readouterr().out
     assert "save    feature auth" in out
     assert "write   features/auth/overview.md" in out
-    assert "created   1 features (4 turns, ~$0.01 API-equivalent)" in out
-    assert "hippo open" in out.split(NEXT_STEPS_HEADING)[1]
+    assert "mapped    1 features (0 journeys, 1 components) (5 turns" in out
+    assert "Documenting auth (1/1)" in out
+    assert "created   1 features (2 agent runs, 10 turns, ~$0.02 API-equivalent)" in out
+    assert "hippo open --system" in out.split(NEXT_STEPS_HEADING)[1]
+    assert (mem / "system.md").read_text() == SYSTEM
+    assert "How the parts of the repo fit together: system.md" in (mem / "index.md").read_text()
 
 
 def test_agent_sandbox(installed, repo, monkeypatch, home, agent_does):
     agent_does(feature_set(home), *docs())
     monkeypatch.chdir(repo)
     main(["link"])
-    [call] = agent_calls(installed)
+    call, feature_call = agent_calls(installed)
     mem, real_repo = memory(repo, home), repo.resolve()
     argv, rules = call["argv"], call["settings"]["permissions"]
 
@@ -87,9 +100,15 @@ def test_agent_sandbox(installed, repo, monkeypatch, home, agent_does):
     assert argv[argv.index("--tools") + 1] == "Read,Glob,Grep,Write,Edit,Bash"
     assert rules["defaultMode"] == "dontAsk"
     assert f"Edit(/{mem}/**)" in rules["allow"]
-    assert f"Bash({home}/agent-memory/bin/hippo feature set *)" in rules["allow"]
-    assert not any(r.startswith("Bash") and r != f"Bash({home}/agent-memory/bin/hippo feature set *)"
-                   for r in rules["allow"])
+    hippo = f"{home}/agent-memory/bin/hippo"
+    assert [r for r in rules["allow"] if r.startswith("Bash")] == [
+        f"Bash({hippo} feature set *)", f"Bash({hippo} review add *)"]
+    feature_rules = feature_call["settings"]["permissions"]
+    assert [r for r in feature_rules["allow"] if r.startswith("Bash")] == [
+        f"Bash({hippo} flow set *)", f"Bash({hippo} feature set *)", f"Bash({hippo} review add *)"]
+    assert f"Edit(/{mem}/system.md)" in feature_rules["deny"]
+    assert f"Edit(/{mem}/system.md)" not in rules["deny"]
+    assert f"Edit(/{mem}/features/*/flows.md)" in feature_rules["deny"]
     for rule in (f"Read(/{real_repo}/**/.env*)", f"Edit(/{mem}/index.md)",
                  f"Edit(/{mem}/features/*/feature.json)", f"Edit(/{real_repo}/**)"):
         assert rule in rules["deny"]
@@ -113,15 +132,25 @@ def test_agent_failure_keeps_link(installed, repo, monkeypatch, home, agent_does
     assert main(["link"]) == 1
     assert (repo / ".hippo").exists()
     out = capsys.readouterr().out
-    assert "failed    init agent" in out
+    assert "failed    mapping" in out
     assert "hippo link --reinit" in out.split(NEXT_STEPS_HEADING)[1]
 
 
-def test_no_features_is_failure(installed, repo, monkeypatch, agent_does, capsys):
+def test_map_without_system_md_is_failure(installed, repo, monkeypatch, agent_does, capsys):
     agent_does()
     monkeypatch.chdir(repo)
     assert main(["link"]) == 1
-    assert "recorded no features" in capsys.readouterr().out
+    assert "failed    mapping: system.md was not written" in capsys.readouterr().out
+
+
+def test_scaffold_with_no_features_links_fine(installed, repo, monkeypatch, home, agent_does, capsys):
+    agent_does({"write": "features/.keep", "content": ""})  # system.md only, no features
+    monkeypatch.chdir(repo)
+    assert main(["link"]) == 0
+    out = capsys.readouterr().out
+    assert "no features: the repo looks like a scaffold" in out
+    assert "patch notes" in out.split(NEXT_STEPS_HEADING)[1]
+    assert len(agent_calls(installed)) == 1
 
 
 def test_missing_docs_reported(installed, repo, monkeypatch, home, agent_does, capsys):
@@ -129,8 +158,11 @@ def test_missing_docs_reported(installed, repo, monkeypatch, home, agent_does, c
     monkeypatch.chdir(repo)
     assert main(["link"]) == 1
     out = capsys.readouterr().out
-    assert "! missing features/auth/overview.md" in out
-    assert "! missing features/auth/technical.md" in out
+    assert "retry     auth: features/auth/overview.md is missing" in out
+    assert "partial   1 features" in out
+    assert "! features/auth/overview.md is missing" in out
+    assert "! features/auth/technical.md is missing" in out
+    assert len(agent_calls(installed)) == 1 + 2 + 1  # map, feature run + retry, fix-up
 
 
 def test_login_checked_before_any_writes(installed, repo, monkeypatch, capsys):
@@ -195,6 +227,6 @@ def test_prompt_comes_from_package_not_home(installed, repo, monkeypatch, home, 
     agent_does(feature_set(home), *docs())
     monkeypatch.chdir(repo)
     main(["link"])
-    [call] = agent_calls(installed)
+    call = agent_calls(installed)[0]
     assert "STALE PROMPT" not in call["stdin"]
-    assert "Hippo init agent" in call["stdin"]
+    assert "Hippo mapping agent" in call["stdin"]

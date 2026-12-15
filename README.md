@@ -50,7 +50,10 @@ Hippo's hooks to the repo's `.claude/settings.local.json`.
 2. **Claude Code sessions** in that repo load project memory. Hippo's hooks remind
    the agent to record meaningful completed work and why it changed.
 3. **Every night** (or on `hippo sync`) the patch notes, and any commits made
-   without a session, are folded into the feature docs.
+   without a session, are folded into the feature docs: the prose, the
+   technical flows, and `system.md` when parts of the system or the connections
+   between them change. Flow steps that point at code that moved are found by
+   Hippo itself and fixed by the same run.
 
 Everything lives in `~/agent-memory/`; nothing is added to your repo except a
 gitignored `.hippo` file and Hippo's hooks in the gitignored
@@ -72,6 +75,7 @@ sync job (macOS). Safe to run again; it only fixes what's missing or out of date
 | `--sync-at HH:MM` | Time of the daily sync (default `03:00`) |
 | `--sync-model MODEL` | Model for sync's agents, e.g. `sonnet` (default) or `haiku` |
 | `--no-schedule` / `--schedule` | Remove the daily job / turn it back on |
+| `--no-auto-link` / `--auto-link` | Stop / resume offering to link unlinked repos (plugin only) |
 
 Use it when:
 - setting up Hippo on a new machine
@@ -105,6 +109,8 @@ sessions' patch notes.
 | `--reinit` | Already linked: regenerate the feature docs (old ones are backed up; decisions are kept). Add `--read` to change the start-here docs |
 | `--reuse UUID` | Reconnect to existing memory, e.g. after re-cloning the repo |
 | `--new` | Start fresh even if memory for this repo's remote already exists |
+| `--later` | Don't link; auto-link asks again in 7 days |
+| `--decline` | Don't link, and auto-link never asks about this repo again |
 
 Use it when:
 - you start using Hippo in a repo
@@ -112,6 +118,14 @@ Use it when:
 - the feature docs drifted badly or the code was restructured: `hippo link --reinit`
 - the repo has an architecture or intro doc the agents should trust first:
   `hippo link --read docs/architecture.md`
+
+**Auto-link** (plugin only): when you start Claude Code in a git repo that isn't
+linked, Claude does what you asked, then asks once whether to link it and
+suggests start-here docs. Say yes and it gives you the `hippo link` command to
+run yourself; "not now" (`--later`) asks again in 7 days; "never" (`--decline`)
+stops asking in that repo, as does `hippo unlink`. Answers are kept in
+`~/agent-memory/auto-link.json`; `hippo link` clears them.
+`hippo install --no-auto-link` turns it off everywhere.
 
 ### `hippo open`
 Shows what Hippo knows about the current repo.
@@ -190,7 +204,8 @@ Linking the same repo again starts fresh (restoring the archive is planned).
 Dismisses items from `hippo open --review` (e.g. `hippo review done r-001 r-003`).
 Dismissed items don't come back. The others also close on their own at a later
 sync once they're no longer true: code no feature covered is now listed by a
-feature (e.g. after a session worked on it), or a missing key file is back.
+feature (e.g. after a session worked on it), a missing key file is back, or a
+flow step that pointed at moved code (or at a flow that doesn't exist) is fixed.
 
 Use it when an item is noise, or you've dealt with it.
 
@@ -203,7 +218,7 @@ through a command that validates it (agents can't edit Hippo's files directly).
 | --- | --- | --- |
 | `hippo patch new` | session agent | Saves the session's patch note (body on stdin) |
 | `hippo feature set` | init and sync agents | Creates or updates a feature's `feature.json` |
-| `hippo flow set` | init agents | Saves a feature's technical flows from a JSON draft, after checking every field, and writes `flows.md` |
+| `hippo flow set` | init and sync agents | Saves a feature's technical flows from a JSON draft, after checking every field, and writes `flows.md` |
 | `hippo decision add` / `supersede` | sync agent | Records a decision you agreed to in a session, or marks an old one replaced |
 | `hippo review add` | sync agent | Flags something that needs your judgment |
 

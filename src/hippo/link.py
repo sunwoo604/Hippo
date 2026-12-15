@@ -6,7 +6,7 @@ import uuid as uuidlib
 from datetime import datetime
 from pathlib import Path
 
-from hippo import claude_settings, deps, git, init_agent, paths, project, registry, ui
+from hippo import autolink, claude_settings, deps, git, init_agent, paths, project, registry, survey, ui
 from hippo.errors import HippoError
 from hippo.project import Project
 
@@ -20,14 +20,20 @@ def run(args: argparse.Namespace) -> int:
             next_steps=["Run `hippo install`.", "Then run `hippo link` again."],
         )
     repo = git.toplevel(Path.cwd())
+    if getattr(args, "decline", False) or getattr(args, "later", False):
+        if args.read or args.no_init:
+            raise HippoError("--decline and --later don't link, so they take no other options.")
+        return autolink.run_answer(repo, "declined" if args.decline else "snoozed")
+    read = survey.check_read_paths(repo, args.read or [])
     if args.reinit:
-        return _reinit(project.current(repo))
+        return _reinit(project.current(repo), read)
     if project.dot_file(repo).exists() or project.dot_file(repo).is_symlink():
-        raise HippoError(
-            f"already linked: {repo}",
-            next_steps=["Run `hippo open` to see what Hippo knows about this repo.",
-                        "To regenerate its feature docs, run:  hippo link --reinit"],
-        )
+        steps = ["Run `hippo open` to see what Hippo knows about this repo.",
+                 "To regenerate its feature docs, run:  hippo link --reinit"]
+        if read:
+            steps.append("To regenerate them from these docs, run:  hippo link --reinit "
+                         + " ".join(f"--read {r}" for r in read))
+        raise HippoError(f"already linked: {repo}", next_steps=steps)
     registry.load()  # Validate the registry before creating or rebinding memory.
     if not args.no_init:
         deps.require_claude_login()  # before any writes, so a failed login leaves nothing behind
@@ -45,6 +51,8 @@ def run(args: argparse.Namespace) -> int:
         proj = _create(repo, remote, branch)
         ui.say("created", f"memory {ui.tilde(proj.dir)}/")
 
+    if read:
+        _save_read(proj, read)
     registry.upsert(proj.uuid, str(repo))
     ui.say("ok", f"registered in {ui.tilde(paths.registry_file())}")
     for path in (paths.DOT_FILE, str(claude_settings.SETTINGS)):
@@ -53,6 +61,7 @@ def run(args: argparse.Namespace) -> int:
     ui.say(status, f"{claude_settings.SETTINGS}: {detail}")
     project.write_dot_file(repo, proj.uuid)  # last: its presence means "linked"
     ui.say("created", ui.tilde(project.dot_file(repo)))
+    autolink.clear(repo)
 
     if existing or args.no_init:
         ui.next_steps(["Run `hippo open` to see what Hippo knows about this repo."])
@@ -60,13 +69,26 @@ def run(args: argparse.Namespace) -> int:
     return 0 if init_agent.run(proj) else 1
 
 
-def _reinit(p: Project) -> int:
+def _save_read(p: Project, read: list[str]) -> None:
+    meta = p.meta()
+    meta["read"] = read
+    p.save_meta(meta)
+    ui.say("ok", "start-here docs: " + ", ".join(read))
+
+
+def _reinit(p: Project, read: list[str]) -> int:
     from hippo import recovery, sync
 
+    if not survey.code_files(p.repo):
+        raise HippoError("this repo has no code yet, so there is nothing to document.",
+                         next_steps=["Features are added from your sessions' patch notes at "
+                                     "the next sync."])
     with sync.Lock():
         p.validate_tree()
         recovery.ensure_clear(p)
         deps.require_claude_login()
+        if read:
+            _save_read(p, read)
         has_docs = any((p.dir / "features").glob("*/feature.json"))
         if has_docs and deps.is_interactive() and not ui.confirm(
             "Re-init replaces this repo's feature docs (a backup goes to archive/; "

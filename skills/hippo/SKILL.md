@@ -30,6 +30,14 @@ the project:
 
     hippo link
 
+Add `--read <path>` for a doc that explains how the system fits together better
+than the README (repeatable).
+
+With the plugin, Hippo's auto-link note may ask you to offer linking in an
+unlinked repo. Follow it: ask once, and record a "not now" or "never" answer
+with `hippo link --later` or `hippo link --decline` (these only record the
+answer; they're the only `hippo link` forms you may run).
+
 ## Looking at a project's memory
 
 These are safe to run and show the user:

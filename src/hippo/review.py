@@ -5,6 +5,9 @@ they stop being true:
   unclaimed         files changed on the default branch, with no session note,
                     that no feature lists as a key file (one item per folder)
   missing-key-file  a feature's key file that isn't on the default branch
+  stale-flow        a flow step whose file or symbol isn't on the default branch
+  flow-check        a flow pointing at a flow or feature that doesn't exist, or a
+                    journey feature with no flows
 Hippo's agents add judgment calls with `hippo review add` (kind "agent"); those
 stay until the user dismisses them with `hippo review done <id>`.
 
@@ -136,6 +139,19 @@ def run_add(args: argparse.Namespace) -> int:
     with project_write_lock(p.uuid):
         p.meta()
         return _add(p.dir, args.feature, detail)
+
+
+def add_from_hippo(p, feature: str | None, detail: str) -> None:
+    """An item Hippo's own checks raise (same rules as `review add`)."""
+    detail = " ".join(detail.split())[:MAX_DETAIL]
+    if feature and not features.feature_file(p.dir, feature).exists():
+        feature = None
+    from hippo import recovery
+    if recovery.queue_review(p, feature, detail):
+        return
+    with project_write_lock(p.uuid):
+        p.meta()
+        _add(p.dir, feature, detail)
 
 
 def _add(memory_dir: Path, feature: str | None, detail: str) -> int:

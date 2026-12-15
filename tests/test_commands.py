@@ -98,7 +98,8 @@ def test_generated_agent_commands_match_permissions_and_guard(phase, special_lau
 
     # Exercise the command in the rendered prompt, including its continuation
     # lines. The model would replace the same placeholders with actual values.
-    block = re.search(r"(?ms)^   ```\n(.*?)^   ```", prompt).group(1)
+    blocks = re.findall(r"(?ms)^( *)```\n(.*?)^\1```", prompt)
+    block = next(body for _, body in blocks if " feature set " in body)
     command = re.sub(r"<[^>]+>", "example", textwrap.dedent(block))
     command = command.rstrip("\n")
     expected = commands.literal_argv(command)

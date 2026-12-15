@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from hippo import (__version__, agent, decisions, features, hooks, install, link, open_memory,
+from hippo import (__version__, agent, decisions, features, flows, hooks, install, link, open_memory,
                    patches, review, status, sync, ui, unlink)
 from hippo.errors import HippoError
 
@@ -23,6 +23,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--sync-at", metavar="HH:MM", help="time of the daily sync (default 03:00)")
     p.add_argument("--sync-model", metavar="MODEL",
                    help="model for sync's agents, e.g. sonnet or haiku (default sonnet)")
+    auto = p.add_mutually_exclusive_group()
+    auto.add_argument("--no-auto-link", action="store_true",
+                      help="never ask to link unlinked repos (plugin only)")
+    auto.add_argument("--auto-link", action="store_true",
+                      help="ask once in each unlinked git repo (default; plugin only)")
     p.set_defaults(func=install.run)
 
     p = sub.add_parser("link", help="connect the current repo and run init")
@@ -31,7 +36,14 @@ def build_parser() -> argparse.ArgumentParser:
     choice.add_argument("--new", action="store_true", help="start fresh even if memory exists")
     choice.add_argument("--reinit", action="store_true",
                         help="already linked: regenerate the feature docs")
+    choice.add_argument("--decline", action="store_true",
+                        help="don't link, and never ask about this repo again (auto-link)")
+    choice.add_argument("--later", action="store_true",
+                        help="don't link now; ask again in 7 days (auto-link)")
     p.add_argument("--no-init", action="store_true", help="link without running the init agent")
+    p.add_argument("--read", action="append", metavar="PATH",
+                   help="a doc the init agents read first, e.g. README.md or docs/architecture.md "
+                        "(repeatable; remembered for --reinit)")
     p.set_defaults(func=link.run)
 
     unlink.add_parser(sub)
@@ -51,11 +63,14 @@ def build_parser() -> argparse.ArgumentParser:
     view.add_argument("-f", "--feature", metavar="NAME", help="show one feature's details")
     view.add_argument("--path", action="store_true", help="print only the memory dir path")
     view.add_argument("--review", action="store_true", help="list the items that need your review")
+    view.add_argument("--system", action="store_true",
+                      help="how the parts of the repo fit together (system.md)")
     p.add_argument("--decisions", action="store_true", help="with --feature: show its decisions")
     p.add_argument("--finder", action="store_true", help="also reveal it in Finder")
     p.set_defaults(func=open_memory.run)
 
     features.add_parser(sub)
+    flows.add_parser(sub)
     patches.add_parser(sub)
     decisions.add_parser(sub)
     review.add_parser(sub)

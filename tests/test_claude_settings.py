@@ -118,8 +118,12 @@ def test_install_skips_missing_or_unlinked_repos(installed, git_repo, monkeypatc
     assert not (git_repo / ".claude").exists()
 
 
-def test_plugin_ships_no_global_hooks():
-    assert not (REPO / "hooks").exists()
+def test_plugin_ships_only_the_auto_link_hook():
+    """Session hooks stay per-repo; the plugin's one global hook only offers to link."""
+    import json
+    data = json.loads((REPO / "hooks" / "hooks.json").read_text())
+    commands = [h["command"] for entries in data["hooks"].values() for e in entries for h in e["hooks"]]
+    assert commands == ['"${CLAUDE_PLUGIN_ROOT}/bin/hippo" _hook auto-link']
 
 
 def test_skill_has_frontmatter():

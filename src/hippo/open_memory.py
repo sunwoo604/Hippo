@@ -1,7 +1,8 @@
 """`hippo open`: show the current repo's memory.
 
   hippo open                             summary: features with keywords, patches, review items
-  hippo open --feature auth              one feature: summary, key files, overview, technical
+  hippo open --system                    how the parts of the repo fit together (system.md)
+  hippo open --feature auth              one feature: summary, key files, flows, overview, technical
   hippo open --feature auth --decisions  that feature's decisions (hidden unless asked)
   hippo open --review                    items that need your judgment (needs-review.json)
   hippo open --path                      bare path, for scripts: cd "$(hippo open --path)"
@@ -14,7 +15,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from hippo import project, ui
+from hippo import flows, project, ui
 from hippo.errors import HippoError
 from hippo.features import Feature
 from hippo.memory import Memory
@@ -32,6 +33,8 @@ def run(args: argparse.Namespace) -> int:
         print(p.dir)
     elif args.review:
         _review(mem)
+    elif args.system:
+        _system(p)
     elif args.feature:
         feature = _find(mem, args.feature)
         (_decisions if args.decisions else _feature)(p, mem, feature)
@@ -55,7 +58,8 @@ def _summary(p: project.Project, mem: Memory) -> None:
         width = max(len(s) for s in [f.slug for f in features] + pending) + 3
         print(f"Features ({len(features)})")
         for f in features:
-            print(f"  {f.slug:<{width}}{', '.join(f.keywords)}")
+            kind = f"[{f.kind}] " if f.kind else ""
+            print(f"  {f.slug:<{width}}{kind}{', '.join(f.keywords)}")
     for slug in pending:
         print(f"  {slug:<{width if features else len(slug) + 3}}(new, added at the next consolidation)")
     for line in problems:
@@ -75,8 +79,20 @@ def _summary(p: project.Project, mem: Memory) -> None:
     consolidated = meta.get("last_consolidated_at")
     _row("Last consolidated",
          f"{_when(consolidated) if consolidated else 'never'} · linked {_when(meta['created_at'])}")
+    steps = []
+    if (p.dir / "system.md").is_file():
+        steps.append("Run `hippo open --system` to see how the parts of the repo fit together.")
     if features:
-        ui.next_steps(["Run `hippo open --feature <name>` to see one feature's details."])
+        steps.append("Run `hippo open --feature <name>` to see one feature's details.")
+    ui.next_steps(steps)
+
+
+def _system(p: project.Project) -> None:
+    f = p.dir / "system.md"
+    if not f.is_file():
+        raise HippoError("no system map yet: it's written when the repo is linked.",
+                         next_steps=["Run `hippo link --reinit` to generate one."])
+    print(f.read_text().rstrip())
 
 
 def _review(mem: Memory) -> None:
@@ -112,7 +128,7 @@ def _find(mem: Memory, slug: str) -> Feature:
 
 
 def _feature(p: project.Project, mem: Memory, f: Feature) -> None:
-    print(f"{f.slug} · {f.name}")
+    print(f"{f.slug} · {f.name}" + (f" · {f.kind}" if f.kind else ""))
     print(f.summary)
     print(f"Keywords: {', '.join(f.keywords)}")
     print(f"{ui.tilde(p.dir / 'features' / f.slug)}/")
@@ -120,6 +136,9 @@ def _feature(p: project.Project, mem: Memory, f: Feature) -> None:
     if f.key_files:
         width = max(len(k.path) for k in f.key_files) + 3
         _section("Key files", "\n".join(f"{k.path:<{width}}{k.role}" for k in f.key_files))
+    if f.flows:
+        rendered = flows.render(f).split("\n", 2)[2]  # without its title and generated note
+        _section(f"Flows ({len(f.flows)})", rendered.strip())
     _section("Overview", _body(mem.doc(f.slug, "overview.md")))
     _section("Technical", _body(mem.doc(f.slug, "technical.md")))
 

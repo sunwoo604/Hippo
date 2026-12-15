@@ -249,7 +249,7 @@ main(['link', '--reinit'])
     assert len(agent_calls(installed)) == calls
     agent_does(feature_set(home), *docs())
     assert main(["link", "--reinit"]) == 0
-    assert len(agent_calls(installed)) == calls + 1
+    assert len(agent_calls(installed)) == calls + 2  # mapping + one feature run
 
 
 def test_init_agent_cannot_edit_its_recovery_record(ready, repo):

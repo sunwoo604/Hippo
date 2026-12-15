@@ -29,7 +29,7 @@ from hippo.project import Project, current
 from hippo.sessions import load_state, new_state, save_state, session_filename, state_file
 
 CONTEXT_LIMIT = 9500  # Claude Code caps hook context at 10,000 characters
-EVENTS = ("session-start", "stop", "session-end")
+EVENTS = ("session-start", "stop", "session-end", "auto-link")  # auto-link: the plugin's hook
 
 
 # --- shared helpers -----------------------------------------------------------
@@ -259,6 +259,12 @@ def main(event_name: str) -> int:
         if os.environ.get("HIPPO_AGENT"):
             return 0
         event = json.loads(sys.stdin.read() or "{}")
+        if event_name == "auto-link":  # unlinked repos only; see autolink.py
+            from hippo import autolink
+            out = autolink.hook(event)
+            if out:
+                print(json.dumps(out))
+            return 0
         try:
             p = current(Path(event.get("cwd") or os.getcwd()))
         except git.GitError:

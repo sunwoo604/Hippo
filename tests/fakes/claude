@@ -9,7 +9,9 @@ Behavior is driven by env vars:
   FAKE_CLAUDE_EXIT       exit code for `-p` runs (default 0)
   FAKE_CLAUDE_SUBTYPE    result subtype for `-p` runs, e.g. error_max_turns
   FAKE_CLAUDE_ACTIONS    JSON file of actions a `-p` run performs, simulating an agent:
-                         [{"bash": "<command>"}, {"write": "<path>", "content": "..."}]
+                         [{"bash": "<command>"}, {"write": "<path>", "content": "..."}],
+                         or {"by_prompt": [{"when": "<text>", "actions": [...]}]} to act
+                         differently per run (first entry whose text is in the prompt)
 """
 
 import json
@@ -58,6 +60,8 @@ if printing:
     streaming = "stream-json" in argv
     actions_file = os.environ.get("FAKE_CLAUDE_ACTIONS")
     actions = json.load(open(actions_file)) if actions_file else []
+    if isinstance(actions, dict):  # {"by_prompt": [{"when": "<text in prompt>", "actions": [...]}]}
+        actions = next((r["actions"] for r in actions["by_prompt"] if r["when"] in stdin), [])
     if streaming:
         emit({"type": "system", "subtype": "init"})
     for a in actions:

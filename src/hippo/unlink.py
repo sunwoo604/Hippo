@@ -16,7 +16,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from hippo import claude_settings, deps, git, paths, project, registry, ui
+from hippo import autolink, claude_settings, deps, git, paths, project, registry, ui
 from hippo.errors import HippoError
 from hippo.fsutil import project_write_lock
 from hippo.project import Project
@@ -45,7 +45,7 @@ def run(args: argparse.Namespace) -> int:
             project.dot_file(repo).unlink(missing_ok=True)
             ui.say("removed", ui.tilde(project.dot_file(repo)))
         if registry.remove(uuid):
-            ui.say("removed", f"{name} from {ui.tilde(paths.registry_file())}")
+            ui.say("removed", f"{name} ({uuid[:8]}) from {ui.tilde(paths.registry_file())}")
         if dest:
             _mark_unlinked(p)
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -54,12 +54,14 @@ def run(args: argparse.Namespace) -> int:
         for leftover in leftovers:
             shutil.rmtree(leftover, ignore_errors=True)
         log(name, uuid, f"unlinked; memory archived to {dest}" if dest else "unlinked")
+    autolink.record(repo, "declined")  # unlinking means: don't offer to link it again
 
     steps = []
     if linked_here:
         steps.append(f"The .gitignore lines for {paths.DOT_FILE} and {claude_settings.SETTINGS} "
                      "were left in place; remove them if you like.")
-        steps.append(f"To link it again later (starts fresh), run `hippo link` in {ui.tilde(repo)}.")
+        steps.append(f"To link it again later (starts fresh), run `hippo link` in {ui.tilde(repo)}. "
+                     "Until then Claude won't offer to link it.")
     ui.next_steps(steps)
     return 0
 

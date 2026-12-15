@@ -7,6 +7,8 @@
                safely and is retried next time (see logs/agent-runs.jsonl)
   sync_at      time of the daily job, HH:MM
   schedule     false: no daily job (`hippo install --no-schedule`)
+  auto_link    false: the plugin's hook never offers to link an unlinked repo
+               (`hippo install --no-auto-link`)
 """
 
 import json
@@ -15,7 +17,8 @@ from hippo import paths
 from hippo.fsutil import atomic_write_text
 
 ROUTES = ("cli", "plugin")
-DEFAULTS = {"sync_model": "sonnet", "max_turns": 50, "sync_at": "03:00", "schedule": True}
+DEFAULTS = {"sync_model": "sonnet", "max_turns": 50, "sync_at": "03:00", "schedule": True,
+            "auto_link": True}
 
 
 def load() -> dict:

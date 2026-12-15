@@ -291,12 +291,17 @@ def progress(memory_dir: Path, repo: Path) -> ToolCallback:
                 words = []
             if len(words) > 3 and words[1:3] == ["feature", "set"]:
                 line = ("save", f"feature {words[3]}")
+            elif len(words) > 3 and words[1:3] == ["flow", "set"]:
+                line = ("save", f"flows of {words[3]}")
             elif len(words) > 3 and words[1:3] == ["decision", "add"]:
                 line = ("save", f"decision for {words[3]}")
             elif len(words) > 3 and words[1:3] == ["decision", "supersede"]:
                 line = ("save", f"supersede {words[3]}")
             elif len(words) > 2 and words[1:3] == ["review", "add"]:
                 line = ("flag", " ".join(words[3:])[:70])
+            elif not words:  # refused by the guard before it could be parsed: show what was tried
+                raw = " ".join(str(args.get("command", "")).split())
+                line = ("run", raw[:110] + ("..." if len(raw) > 110 else ""))
             else:
                 line = ("run", " ".join(words[:3]))
         elif name == FAILED:

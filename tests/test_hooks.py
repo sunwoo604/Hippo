@@ -106,6 +106,8 @@ def test_silent_outside_linked_repos_and_in_hippo_agents(
     else:
         monkeypatch.setenv("HIPPO_AGENT", "1")
     for event in hooks.EVENTS:
+        if event == "auto-link" and setup == "unlinked":
+            continue  # it speaks exactly there; see test_autolink.py
         assert fire(monkeypatch, capsys, event, repo) is None
 
 

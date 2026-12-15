@@ -1,0 +1,17 @@
+{
+  "description": "Hippo auto-link: in a git repo that isn't linked to Hippo, Claude asks once whether to link it. Linked repos use their own per-repo hooks, so this does nothing there.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/hippo\" _hook auto-link",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

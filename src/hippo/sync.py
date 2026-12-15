@@ -1,9 +1,9 @@
 """`hippo sync`: fold unmerged patch notes into the feature docs.
 
 Per project, in batches of up to BATCH notes (oldest first):
-  1. back up features/ into archive/features-before-sync-<time>/
+  1. back up features/ (and system.md) into archive/features-before-sync-<time>/
   2. run the consolidation agent (sandboxed like init; structured data only
-     through `hippo feature set` / `hippo decision add|supersede`)
+     through `hippo feature set` / `hippo flow set` / `hippo decision add|supersede`)
   3. check the result in code: every declared new feature exists with both
      docs, and every Decisions line became exactly one decision
   4. success: move the batch to archive/patches/, record last_consolidated_at
@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from hippo import agent, capture, commands, config, deps, features, paths, prompts, recovery, registry, safety, schedule, ui
+from hippo import agent, capture, commands, config, deps, features, flows, paths, prompts, recovery, registry, safety, schedule, ui
 from hippo.agent import abs_rule
 from hippo.errors import HippoError
 from hippo.fsutil import atomic_write_text, project_write_lock
@@ -36,6 +36,7 @@ STALE_STATE_SECONDS = 2 * 24 * 3600
 KEEP_LOG_DAYS = 30
 TOOLS = ["Read", "Glob", "Grep", "Write", "Edit", "Bash"]
 HIPPO_OWNED = safety.HIPPO_OWNED
+SYSTEM_FILE = "system.md"  # same file init_agent maps; kept in feature backups under this name
 
 
 # --- lock -----------------------------------------------------------------------
@@ -128,11 +129,30 @@ def verify(p: Project, batch: list[Path]) -> list[str]:
 
 def bash_prefixes() -> list[commands.Command]:
     return [commands.hippo(*args) for args in
-            (("feature", "set"), ("decision", "add"), ("decision", "supersede"), ("review", "add"))]
+            (("feature", "set"), ("flow", "set"), ("decision", "add"), ("decision", "supersede"),
+             ("review", "add"))]
+
+
+def writable(p: Project) -> list[str]:
+    """What the nightly agents may write: feature prose, flow drafts, and system.md."""
+    return [abs_rule("Edit", p.dir, "/features/**"), abs_rule("Edit", p.dir, "/drafts/**"),
+            abs_rule("Edit", p.dir, f"/{SYSTEM_FILE}")]
+
+
+def clear_drafts(p: Project) -> None:
+    shutil.rmtree(paths.validate_managed(p.dir / "drafts"), ignore_errors=True)
+
+
+def system_text(p: Project) -> str:
+    f = p.dir / SYSTEM_FILE
+    if not f.is_file():
+        return "(this project has no system.md yet; don't create one)"
+    text = f.read_text().strip()
+    return text if len(text) <= DOC_LIMIT else text[:DOC_LIMIT] + "\n... (cut; Read system.md)"
 
 
 def sandbox(p: Project) -> tuple[list[str], list[str]]:
-    allow = ["Read", "Glob", "Grep", abs_rule("Edit", p.dir, "/features/**")]
+    allow = ["Read", "Glob", "Grep", *writable(p)]
     allow += [commands.bash_rule(prefix) for prefix in bash_prefixes()]
     deny = agent.secret_denies(p.repo)
     deny += [abs_rule("Edit", p.dir, f"/{f}") for f in HIPPO_OWNED]
@@ -176,6 +196,7 @@ def build_prompt(p: Project, batch: list[Path]) -> str:
     notes = "\n\n".join(f"### patches/{n.name}\n\n{prose_note(n.read_text()).strip()}" for n in batch)
     return prompts.render("consolidate.md", memory_dir=str(p.dir), repo_path=str(p.repo),
                           hippo=commands.shell(commands.hippo()), features="\n".join(lines) or "None yet.",
+                          system=system_text(p), flow_problems=flows.problems_for_agent(p.dir, p.repo),
                           feature_docs=feature_docs(p, touched_slugs(batch)), notes=notes)
 
 
@@ -191,6 +212,8 @@ def backup(p: Project) -> Path:
         dest = dest.with_name(dest.name.split("~")[0] + f"~{n}")
         n += 1
     shutil.copytree(p.dir / "features", dest)
+    if (p.dir / SYSTEM_FILE).is_file():
+        shutil.copy2(p.dir / SYSTEM_FILE, dest / SYSTEM_FILE)  # no feature slug contains a dot
     old = sorted((p.dir / "archive").glob("features-before-sync-*"))
     for stale in old[:-KEEP_BACKUPS]:
         shutil.rmtree(stale, ignore_errors=True)
@@ -202,6 +225,9 @@ def restore(p: Project, saved: Path) -> None:
     paths.validate_managed(saved, recursive=True)
     shutil.rmtree(p.dir / "features", ignore_errors=True)
     shutil.copytree(saved, p.dir / "features")
+    kept = p.dir / "features" / SYSTEM_FILE
+    if kept.is_file():
+        os.replace(kept, p.dir / SYSTEM_FILE)
     features.write_index(p.dir)
 
 
@@ -245,6 +271,7 @@ def sync_project(p: Project) -> bool:
                 for note in batch:
                     note.rename(dest / note.name)
                 features.write_index(p.dir)
+                clear_drafts(p)
                 meta = p.meta()
                 meta["last_consolidated_at"] = datetime.now().isoformat(timespec="seconds")
                 p.save_meta(meta)
@@ -255,6 +282,7 @@ def sync_project(p: Project) -> bool:
             except Exception as rollback_error:
                 raise HippoError(f"{name}: sync failed ({e}); recovery remains incomplete "
                                 f"({rollback_error}). Run `hippo sync --recover`.") from rollback_error
+            clear_drafts(p)
             ui.say("failed", f"{name}: {e}{agent.stats(result) if result else ''}")
             ui.say("", "feature docs restored; the notes stay and are retried next time")
             log(name, p.uuid, f"failed: {e}")
