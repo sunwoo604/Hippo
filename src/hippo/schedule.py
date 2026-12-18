@@ -21,7 +21,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from hippo import paths
+from hippo import config, paths
 from hippo.errors import HippoError
 from hippo.fsutil import atomic_write_text
 
@@ -59,9 +59,9 @@ def parse_time(value: str) -> tuple[int, int]:
 
 
 def job_path() -> str:
-    """PATH for the job: launchd's default lacks where `claude` usually lives."""
+    """Keep the selected CLI (and npm's Node runtime) available outside a shell."""
     dirs = []
-    for tool in ("claude", "git"):
+    for tool in (config.agent(), "node", "git"):
         found = shutil.which(tool)
         if found:
             dirs.append(str(Path(found).parent))

@@ -274,6 +274,8 @@ def batches(p: Project, feats: list[features.Feature]) -> list[list[features.Fea
 def _total(results: list[agent.AgentResult]) -> str:
     turns = sum(r.turns or 0 for r in results)
     cost = sum(r.cost_usd or 0 for r in results)
+    if any(r.turns is None or r.cost_usd is None for r in results):
+        return f" ({len(results)} agent runs; turn/cost totals unavailable)"
     return f" ({len(results)} agent runs, {turns} turns, ~${cost:.2f} API-equivalent)"
 
 

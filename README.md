@@ -10,44 +10,66 @@ docs, decisions and session patch notes for each linked repo under
 
 ## Installation
 
-Requires Python 3.12+ and [Claude Code](https://code.claude.com). The daily sync
-job is supported in macOS only at the moment.
+Requires Python 3.12+, Git, and a working, signed-in **Claude Code CLI or
+Codex CLI** for initialization and consolidation. Daily scheduling is macOS-only;
+other platforms can run `hippo sync --all` manually.
 
-### As a Claude Code plugin (recommended)
+### Marketplace plugins (recommended)
+
+Claude Code:
 
 ```bash
-claude plugin install hippo --marketplace sunwoo604/Hippo
+claude plugin marketplace add sunwoo604/Hippo
+claude plugin install hippo@hippo
 ```
 
-On older Claude Code versions without `--marketplace`, run these two commands in
-a Claude Code session instead:
+Codex (current CLI with plugin support):
 
+```bash
+codex plugin marketplace add sunwoo604/Hippo
+codex plugin add hippo@hippo
 ```
-/plugin marketplace add sunwoo604/Hippo
-/plugin install hippo@hippo
-```
 
-Then ask Claude to "set up Hippo", or run `hippo install` yourself. The plugin
-ships the `hippo` command and the Hippo skill, so no pip install is needed.
+Start a new session and ask the agent to **set up Hippo**. The plugin bundles
+the engine and skill, so no pip install is needed. Setup defaults to the
+marketplace host on first installation. Reinstalling or adding the other plugin
+preserves the saved consolidation agent and adds the new session integration.
+Both agents share the same project memory and one daily job.
 
-### As a standalone CLI
+If the selected CLI is missing, broken, or logged out, setup prints instructions
+before registering a job. For Codex, install/update with
+`npm install -g @openai/codex@latest`, verify `codex --version`, then run
+`codex login`. For Claude, follow [the install guide](https://code.claude.com/docs/en/setup)
+and run `claude auth login`. Then ask the plugin to run setup again.
+
+### Standalone CLI via pipx (alternative, not preferred)
+
+Use this when you do not want a marketplace plugin:
 
 ```bash
 pipx install git+https://github.com/sunwoo604/Hippo
 hippo install
 ```
 
-`pip install git+https://github.com/sunwoo604/Hippo` inside a virtualenv works too.
+Install [pipx](https://pipx.pypa.io/stable/installation/) first if necessary.
+`pip install git+https://github.com/sunwoo604/Hippo` inside a virtual environment
+also works. Setup detects runnable CLIs: one is selected automatically; if both
+work, it asks which to use. In a noninteractive setup, specify `--agent claude`
+or `--agent codex`. If neither works, it shows installation instructions.
+Existing installations preserve their saved choice; older installs retain Claude.
 
-Either way, run `hippo link` in each repo you want Hippo to remember. That adds
-Hippo's hooks to the repo's `.claude/settings.local.json`.
+Run `hippo link` in each project. Hooks are registered in
+`.claude/settings.local.json` and/or `.codex/hooks.json` for enabled integrations.
+**Codex users must review and trust the hooks** in `/hooks` or desktop hook review,
+including after changes. Codex may request scoped filesystem approval when a
+patch note writes to `~/agent-memory/` outside the current workspace.
 
 ## How it works
 
 1. **`hippo link`** in a repo: one agent maps the system (its parts, how they
    talk, the main journeys) and lists the features; then a fresh agent documents
    each feature: its journey, its technical flows step by step, and its internals.
-2. **Claude Code sessions** in that repo load project memory. Hippo's hooks remind
+2. **Claude Code and Codex sessions** in that repo load project memory. Hippo's hooks remind
    the agent to record meaningful completed work and why it changed.
 3. **Every night** (or on `hippo sync`) the patch notes, and any commits made
    without a session, are folded into the feature docs: the prose, the
@@ -57,7 +79,7 @@ Hippo's hooks to the repo's `.claude/settings.local.json`.
 
 Everything lives in `~/agent-memory/`; nothing is added to your repo except a
 gitignored `.hippo` file and Hippo's hooks in the gitignored
-`.claude/settings.local.json`.
+`.claude/settings.local.json` and/or `.codex/hooks.json`.
 
 The MVP serves one person on one machine. Notes capture completed tasks; feature
 docs are refreshed by sync. The [MVP contract](docs/mvp-contract.md) defines the
@@ -72,8 +94,9 @@ sync job (macOS). Safe to run again; it only fixes what's missing or out of date
 
 | Option | Does |
 | --- | --- |
+| `--agent claude\|codex` | Choose and save the agent for init and sync; normally detected during setup |
 | `--sync-at HH:MM` | Time of the daily sync (default `03:00`) |
-| `--sync-model MODEL` | Model for sync's agents, e.g. `sonnet` (default) or `haiku` |
+| `--sync-model MODEL` | Model for the selected agent (Claude: `sonnet`; Codex: its default) |
 | `--no-schedule` / `--schedule` | Remove the daily job / turn it back on |
 | `--no-auto-link` / `--auto-link` | Stop / resume offering to link unlinked repos (plugin only) |
 
@@ -119,8 +142,8 @@ Use it when:
 - the repo has an architecture or intro doc the agents should trust first:
   `hippo link --read docs/architecture.md`
 
-**Auto-link** (plugin only): when you start Claude Code in a git repo that isn't
-linked, Claude does what you asked, then asks once whether to link it and
+**Auto-link** (plugin only): when you start either agent with the plugin in a git repo that isn't
+linked, the agent does what you asked, then asks once whether to link it and
 suggests start-here docs. Say yes and it gives you the `hippo link` command to
 run yourself; "not now" (`--later`) asks again in 7 days; "never" (`--decline`)
 stops asking in that repo, as does `hippo unlink`. Answers are kept in
@@ -174,7 +197,7 @@ Use it when:
 ### `hippo status`
 Every linked repo at a glance, from any folder: last sync, unsynced patch
 notes, open review items, commits since the last sync, plus whether the daily
-job is loaded, how its last run went, and whether Claude Code is logged in.
+job is loaded, how its last run went, and which agent is selected and whether it is logged in.
 Read-only.
 
 Use it when:
@@ -252,10 +275,19 @@ hippo install --no-schedule          # remove the job (--schedule turns it back 
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `sync_model` | `sonnet` | Model for sync's agents. The `HIPPO_MODEL` environment variable overrides it. |
-| `max_turns` | `50` | Turn limit for each sync agent run. A run that hits it fails safely: the docs are restored and the work is retried next time. |
+| `agent` | detected at setup | Saved agent for init and sync. Change with `hippo install --agent claude` or `--agent codex`. |
+| `sync_models` | `{}` | Remembers each agent's sync model when switching. |
+| `sync_model` | Claude: `sonnet`; Codex: `null` | Model for sync's agents. The `HIPPO_MODEL` environment variable overrides it. |
+| `max_turns` | `50` | Claude turn limit for each sync agent run. A run that hits it fails safely: the docs are restored and the work is retried next time. |
+| `max_tool_calls` | `200` | Codex worker tool-call budget per run; exceeding it fails safely for retry. |
 | `sync_at` | `03:00` | Time of the daily sync. |
 | `schedule` | `true` | `false` after `hippo install --no-schedule`. |
+
+Codex workers use a private tool interface for approved reads, prose writes,
+and validated Hippo commands. Native shell tools and hooks are disabled for
+background workers; interactive session hooks still work normally. Codex runs
+have a 30-minute timeout and tool-call budget. Claude's `max_turns` does not
+apply to Codex; unavailable turn counts and dollar costs are logged as `null`.
 
 ## Tuning the turn limit and cost
 

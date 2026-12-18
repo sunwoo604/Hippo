@@ -1,4 +1,4 @@
-"""Auto-link: in a git repo that isn't linked, Claude asks once whether to link it.
+"""Auto-link: in a git repo that isn't linked, the agent asks once whether to link it.
 
 Hippo's plugin runs `hippo _hook auto-link` at the start of every session
 (hooks/hooks.json). In a linked repo, outside git, or when Hippo isn't installed
@@ -133,6 +133,7 @@ def hook(event: dict) -> dict | None:
         return None
     user_hippo = "hippo" if launcher.on_path() else ui.tilde(paths.launcher())
     text = prompts.render("auto-link.md", repo=str(repo), user_hippo=user_hippo,
+                          agent="Codex" if config.agent() == "codex" else "Claude Code",
                           docs=_doc_hints(repo),
                           later=commands.shell(commands.hippo("link", "--later")),
                           decline=commands.shell(commands.hippo("link", "--decline")),

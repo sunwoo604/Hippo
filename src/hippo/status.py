@@ -99,7 +99,9 @@ def _table(rows: list[list[str]]) -> None:
 
 
 def _machine() -> list[tuple[str, str]]:
-    return [("daily sync", _schedule()), ("claude", _login())]
+    return [("daily sync", _schedule()), ("agent", deps.AGENT_NAMES[config.agent()]),
+            (config.agent(), _login()), ("sync model", config.get("sync_model") or "agent default"),
+            ("sessions", ", ".join(config.integrations()))]
 
 
 def _schedule() -> str:
@@ -122,10 +124,14 @@ def _schedule() -> str:
 
 
 def _login() -> str:
+    name = config.agent()
     try:
-        ok = deps.claude_logged_in()
-    except HippoError:
-        return "`claude auth status` didn't respond"
+        problem = deps.cli_problem(name)
+        if problem:
+            return f"{problem}; run `hippo install` for setup instructions"
+        ok = deps.agent_logged_in(name)
+    except HippoError as e:
+        return str(e)
     except OSError:
         return "not found on PATH"
-    return "logged in" if ok else "logged out: run `claude auth login` (sync can't run)"
+    return "logged in" if ok else f"logged out: run `{deps.login_command(name)}` (sync can't run)"

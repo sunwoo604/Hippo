@@ -6,7 +6,7 @@ import uuid as uuidlib
 from datetime import datetime
 from pathlib import Path
 
-from hippo import autolink, claude_settings, deps, git, init_agent, paths, project, registry, survey, ui
+from hippo import autolink, deps, git, init_agent, integrations, paths, project, registry, survey, ui
 from hippo.errors import HippoError
 from hippo.project import Project
 
@@ -36,7 +36,7 @@ def run(args: argparse.Namespace) -> int:
         raise HippoError(f"already linked: {repo}", next_steps=steps)
     registry.load()  # Validate the registry before creating or rebinding memory.
     if not args.no_init:
-        deps.require_claude_login()  # before any writes, so a failed login leaves nothing behind
+        deps.require_agent_login()  # before any writes, so a failed login leaves nothing behind
 
     remote = git.remote_url(repo)
     branch = git.default_branch(repo)
@@ -55,10 +55,10 @@ def run(args: argparse.Namespace) -> int:
         _save_read(proj, read)
     registry.upsert(proj.uuid, str(repo))
     ui.say("ok", f"registered in {ui.tilde(paths.registry_file())}")
-    for path in (paths.DOT_FILE, str(claude_settings.SETTINGS)):
+    for path in (paths.DOT_FILE, *(str(path) for path in integrations.settings_paths())):
         ui.say(*_ignore(repo, path))
-    status, detail = claude_settings.ensure(repo)
-    ui.say(status, f"{claude_settings.SETTINGS}: {detail}")
+    for status, detail in integrations.ensure(repo):
+        ui.say(status, detail)
     project.write_dot_file(repo, proj.uuid)  # last: its presence means "linked"
     ui.say("created", ui.tilde(project.dot_file(repo)))
     autolink.clear(repo)
@@ -86,7 +86,7 @@ def _reinit(p: Project, read: list[str]) -> int:
     with sync.Lock():
         p.validate_tree()
         recovery.ensure_clear(p)
-        deps.require_claude_login()
+        deps.require_agent_login()
         if read:
             _save_read(p, read)
         has_docs = any((p.dir / "features").glob("*/feature.json"))

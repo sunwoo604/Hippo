@@ -16,7 +16,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from hippo import autolink, claude_settings, deps, git, paths, project, registry, ui
+from hippo import autolink, deps, git, integrations, paths, project, registry, ui
 from hippo.errors import HippoError
 from hippo.fsutil import project_write_lock
 from hippo.project import Project
@@ -40,8 +40,8 @@ def run(args: argparse.Namespace) -> int:
     with Lock(), project_write_lock(uuid):
         leftovers = _preflight(p, dest)
         if linked_here:
-            status, detail = claude_settings.remove(repo)
-            ui.say(status, f"{ui.tilde(claude_settings.settings_file(repo))}: {detail}")
+            for status, detail in integrations.remove(repo):
+                ui.say(status, detail)
             project.dot_file(repo).unlink(missing_ok=True)
             ui.say("removed", ui.tilde(project.dot_file(repo)))
         if registry.remove(uuid):
@@ -58,10 +58,10 @@ def run(args: argparse.Namespace) -> int:
 
     steps = []
     if linked_here:
-        steps.append(f"The .gitignore lines for {paths.DOT_FILE} and {claude_settings.SETTINGS} "
+        steps.append(f"The .gitignore lines for {paths.DOT_FILE} and Hippo's host settings "
                      "were left in place; remove them if you like.")
         steps.append(f"To link it again later (starts fresh), run `hippo link` in {ui.tilde(repo)}. "
-                     "Until then Claude won't offer to link it.")
+                     "Until then Hippo won't offer to link it.")
     ui.next_steps(steps)
     return 0
 
@@ -124,7 +124,7 @@ def _preflight(p: Project, dest: Path | None) -> list[Path]:
 def _confirmed(p: Project, name: str, linked_here: bool, dest: Path | None) -> bool:
     lines = [f"Unlink {name} ({ui.tilde(p.repo)}{'' if p.repo.is_dir() else ', folder not found'})?"]
     if linked_here:
-        lines.append(f"  - removes {paths.DOT_FILE} and Hippo's hooks from {claude_settings.SETTINGS}")
+        lines.append(f"  - removes {paths.DOT_FILE} and Hippo's Claude/Codex project hooks")
     if dest:
         lines.append(f"  - moves its memory to {ui.tilde(dest)}/ (nothing is deleted)")
         notes = len(list((p.dir / "patches").glob("*.md")))

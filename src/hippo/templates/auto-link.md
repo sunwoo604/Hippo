@@ -7,7 +7,7 @@ in this session, whether to link it.
 - Handle the user's request first, as usual. At the end of that first reply,
   ask in one or two lines: linking gives later sessions in this repo a memory
   of its features, flows and decisions; setting it up reads the codebase with
-  Claude, takes a few minutes and uses their plan's usage. Offer three answers:
+  {{agent}}, takes a few minutes and uses their account's usage. Offer three answers:
   yes, not now, or never for this repo.
 - If the session starts without a request, ask right away.
 - Ask only once in this session. Don't bring it up again whatever they say.

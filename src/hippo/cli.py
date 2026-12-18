@@ -17,12 +17,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True, metavar="<command>")
 
     p = sub.add_parser("install", help="one-time machine setup (also sets up the daily sync)")
+    p.add_argument("--agent", choices=("claude", "codex"),
+                   help="agent for init and sync (saved; defaults to marketplace host or detects the CLI)")
     on_off = p.add_mutually_exclusive_group()
     on_off.add_argument("--no-schedule", action="store_true", help="remove the daily sync job")
     on_off.add_argument("--schedule", action="store_true", help="turn the daily sync job back on")
     p.add_argument("--sync-at", metavar="HH:MM", help="time of the daily sync (default 03:00)")
     p.add_argument("--sync-model", metavar="MODEL",
-                   help="model for sync's agents, e.g. sonnet or haiku (default sonnet)")
+                   help="model for sync's selected agent (Claude: sonnet; Codex: its default)")
     auto = p.add_mutually_exclusive_group()
     auto.add_argument("--no-auto-link", action="store_true",
                       help="never ask to link unlinked repos (plugin only)")
@@ -76,10 +78,11 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_parser(sub)
 
     # Internal: PreToolUse hook for Hippo's headless agents (no help = not listed).
-    # Internal: Claude Code hook handlers, run by Claude Code itself (not listed).
+    # Internal: session hook handlers, run by the agent host itself (not listed).
     p = sub.add_parser("_hook")
     p.add_argument("event", choices=hooks.EVENTS)
-    p.set_defaults(func=lambda a: hooks.main(a.event))
+    p.add_argument("--host", choices=("claude", "codex"), default="claude")
+    p.set_defaults(func=lambda a: hooks.main(a.event, a.host))
 
     p = sub.add_parser("_guard-bash")
     p.add_argument("--allow", action="append", default=[], metavar="PREFIX")

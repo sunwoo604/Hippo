@@ -100,6 +100,6 @@ def active_states(p: Project) -> list[tuple[str, dict]]:
         if f.stat().st_mtime < cutoff:
             continue
         state = load_state(p, f.stem)
-        if state is not None:
+        if state is not None and not state.get("ended_at"):
             found.append((f.stem, state))
     return found

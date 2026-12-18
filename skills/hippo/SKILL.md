@@ -1,6 +1,6 @@
 ---
 name: hippo
-description: Set up and use Hippo, persistent project memory for Claude Code. Use when the user asks to install or set up Hippo, give Claude memory of a project, link a repo to Hippo, see what Hippo knows about a project, or asks what Hippo is.
+description: Set up and use Hippo, persistent project memory for Claude Code and Codex. Use when the user asks to install or set up Hippo, give the agent memory of a project, link a repo to Hippo, see what Hippo knows about a project, or asks what Hippo is.
 ---
 
 # Hippo
@@ -11,19 +11,24 @@ every session in a linked repo and ask for a patch note when a task changed code
 
 ## Setting it up
 
-1. Check whether Hippo is available: run `hippo --version`.
-   - If the command is missing and this plugin is enabled, its own `hippo` is on
-     your PATH; try again in a new shell call.
-   - Without the plugin, install the CLI: `pipx install git+{{REPO_URL}}`
-2. Run `hippo install`.
-3. Show the user the "── Next steps for you ──" block from the output word for
-   word. It may be the only place they see it.
-   - If it says Claude Code isn't logged in, ask the user to run
-     `claude auth login` in their own terminal, then run `hippo install` again.
+1. Identify the current host: Claude Code or Codex. Resolve `../../bin/hippo`
+   relative to this SKILL.md file's directory, and use the absolute path to that
+   bundled launcher for setup and updates, even if another hippo is on PATH.
+2. Run `HIPPO_INSTALL_HOST=claude "<plugin-root>/bin/hippo" install` in Claude,
+   or `HIPPO_INSTALL_HOST=codex "<plugin-root>/bin/hippo" install` in Codex.
+   This supplies a first-install default without overwriting a saved choice.
+   Never pass `--agent` unless the user explicitly chooses or switches agents.
+3. Without the plugin, use `pipx install git+https://github.com/sunwoo604/Hippo`
+   then `hippo install`. If both CLIs are available and setup requests a choice,
+   ask the user and pass their selection with `--agent claude` or `--agent codex`.
+4. Show the output's "── Next steps for you ──" block word for word. The user
+   may need to install/repair the CLI or sign in from their own terminal.
+   Codex hooks require review and trust; never bypass hook trust. When a note
+   needs filesystem permission outside the workspace, use normal scoped approval.
 
 ## Linking a project
 
-Never run `hippo link` yourself. It reads the whole codebase with Claude, takes
+Never run `hippo link` yourself. It reads the codebase with the selected Hippo agent, takes
 a few minutes, sets up Hippo's hooks for that repo, and ends with a review the
 user should do. Give the user the command to run in their own terminal, inside
 the project:

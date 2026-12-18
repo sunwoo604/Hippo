@@ -18,6 +18,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     # Subprocesses (`python -m hippo`) import from the checkout, not the install.
     monkeypatch.setenv("PYTHONPATH", str(SRC))
+    for name in ("HIPPO_INSTALL_HOST", "HIPPO_ROUTE", "HIPPO_MODEL", "HIPPO_AGENT"):
+        monkeypatch.delenv(name, raising=False)
     # Keep git usable and deterministic under the fake HOME.
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for var in ("AUTHOR", "COMMITTER"):
@@ -26,6 +28,12 @@ def home(tmp_path, monkeypatch):
     # Never load real launchd jobs or show real notifications: stubs first on PATH.
     system = tmp_path / "fakesystem"
     system.mkdir()
+    # Never probe or authenticate the developer's actual agent installations.
+    # Tests opt into a working CLI by putting their fake earlier on PATH.
+    for tool in ("claude", "codex"):
+        stub = system / tool
+        stub.write_text("#!/bin/sh\nexit 127\n")
+        stub.chmod(0o755)
     for tool in ("launchctl", "osascript"):
         shutil.copy(FAKES / tool, system / tool)
         (system / tool).chmod(0o755)

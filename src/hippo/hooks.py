@@ -1,6 +1,6 @@
-"""Claude Code hook handlers: `hippo _hook session-start | stop | session-end`.
+"""Coding-host hooks: `hippo _hook EVENT [--host claude|codex]`.
 
-Claude Code runs these automatically (never the model, never the user). Each
+The coding host runs these automatically (never the model, never the user). Each
 reads the event JSON on stdin and, in repos without `.hippo` or inside Hippo's
 own agents, exits silently.
 
@@ -95,6 +95,10 @@ def session_start(event: dict, p: Project) -> dict | None:
             _retain_gap(event, p, sid, state)
             state = None
         state = state if state is not None else new_state(p)
+        # A Codex conversation can resume after its short SessionEnd hook.
+        # Retain its capture generation until sync reconciles and removes it.
+        for key in ("ended_at", "end_reason", "transcript_path"):
+            state.pop(key, None)
         save_state(p, sid, state)
         text = context(p, sid, state["capture_id"])
     return {"hookSpecificOutput": {"hookEventName": "SessionStart",
@@ -193,7 +197,7 @@ def note_request(p: Project, state: dict, session_id: str | None = None,
         command += " --feature <slug>"  # a prompt placeholder, not a concrete value
     known = ", ".join(f.slug for f in feats) or "none yet"
     candidates = "\n".join(f"- {json.dumps(path, ensure_ascii=False)}" for path in sorted(pending)) or "- None detected."
-    return f"""Hippo: this task changed code and has no patch note yet. If the task is done and the change is meaningful, record it now with one Bash call:
+    return f"""Hippo: this task changed code and has no patch note yet. If the task is done and the change is meaningful, record it now with one shell call:
 
 {command} <<'EOF'
 ## Changed
@@ -244,6 +248,16 @@ def session_end(event: dict, p: Project) -> dict | None:
         p.meta()
         state = load_state(p, sid)
         if state is not None:
+            if event.get("hippo_host") == "codex":
+                # Codex allows at most three seconds for SessionEnd. Avoid Git
+                # history scans here: Stop already saved observed content. Sync
+                # reconciles this state immediately, filtering any later notes.
+                # Changes never observed by Stop remain Git catch-up's concern.
+                state.update(ended_at=datetime.now().isoformat(timespec="seconds"),
+                             end_reason=event.get("reason") or "session-end",
+                             transcript_path=event.get("transcript_path"))
+                save_state(p, sid, state)
+                return None
             _retain_gap(event, p, sid, state)
             state_file(p, sid).unlink(missing_ok=True)
     return None
@@ -254,17 +268,24 @@ def session_end(event: dict, p: Project) -> dict | None:
 HANDLERS = {"session-start": session_start, "stop": stop, "session-end": session_end}
 
 
-def main(event_name: str) -> int:
+def main(event_name: str, host: str = "claude") -> int:
     try:
         if os.environ.get("HIPPO_AGENT"):
             return 0
         event = json.loads(sys.stdin.read() or "{}")
+        if host not in ("claude", "codex") or not isinstance(event, dict):
+            raise ValueError("invalid hook host or event")
+        event["hippo_host"] = host
         if event_name == "auto-link":  # unlinked repos only; see autolink.py
             from hippo import autolink
             out = autolink.hook(event)
             if out:
                 print(json.dumps(out))
             return 0
+        if host == "codex":
+            sid = event.get("session_id")
+            session_filename(sid)
+            event["session_id"] = f"codex-{sid}"
         try:
             p = current(Path(event.get("cwd") or os.getcwd()))
         except git.GitError:

@@ -28,7 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from hippo import commands, paths, source_context
+from hippo import commands, config, paths, source_context
 from hippo.errors import HippoError
 
 # Files whose contents must never reach memory. Matched at any depth in the repo.
@@ -60,6 +60,8 @@ class AgentResult:
     subtype: str = ""
     model: str = "default"
     max_turns: int | None = None
+    tool_calls: int | None = None
+    max_tool_calls: int | None = None
 
 
 def abs_rule(tool: str, path: Path, suffix: str = "") -> str:
@@ -136,6 +138,13 @@ def run(
     on_start: Callable[[int], None] | None = None,
 ) -> AgentResult:
     """`model`: None uses the user's Claude default; HIPPO_MODEL overrides either."""
+    if config.agent() == "codex":
+        from hippo import codex_agent
+        return codex_agent.run(prompt, cwd=cwd, add_dirs=add_dirs, tools=tools,
+                               allow=allow, deny=deny, bash_prefixes=bash_prefixes,
+                               on_tool=on_tool, timeout=timeout, model=model, max_turns=max_turns,
+                               source_root=source_root, source_project_uuid=source_project_uuid,
+                               on_start=on_start)
     env = source_context.agent_environment(cwd, source_root, source_project_uuid)
     with tempfile.NamedTemporaryFile("w", suffix=".json", prefix="hippo-agent-", delete=False) as f:
         json.dump(settings(allow, deny, list(bash_prefixes)), f)
@@ -218,8 +227,9 @@ def record(kind: str, project: str, uuid: str, result: AgentResult, **size: int)
     else:
         outcome = "ok" if result.ok else "failed"
     line = {"at": datetime.now().isoformat(timespec="seconds"), "kind": kind, "project": project,
-            "uuid": uuid, "model": result.model, "turns": result.turns,
-            "max_turns": result.max_turns, "cost_usd": result.cost_usd, "outcome": outcome, **size}
+            "uuid": uuid, "agent": config.agent(), "model": result.model, "turns": result.turns,
+            "max_turns": result.max_turns, "tool_calls": result.tool_calls,
+            "max_tool_calls": result.max_tool_calls, "cost_usd": result.cost_usd, "outcome": outcome, **size}
     try:
         d = paths.logs_dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -262,6 +272,8 @@ def stats(result: AgentResult) -> str:
     bits = []
     if result.turns is not None:
         bits.append(f"{result.turns} turns")
+    if result.tool_calls is not None:
+        bits.append(f"{result.tool_calls} tool calls")
     if result.cost_usd is not None:
         bits.append(f"~${result.cost_usd:.2f} API-equivalent")
     return f" ({', '.join(bits)})" if bits else ""

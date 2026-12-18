@@ -37,6 +37,10 @@ if log:
 
 login_file = os.environ.get("FAKE_CLAUDE_LOGIN_FILE")
 
+if argv == ["--version"]:
+    print("2.1.251 (Claude Code)")
+    sys.exit(int(os.environ.get("FAKE_CLAUDE_VERSION_EXIT", "0")))
+
 if argv[:2] == ["auth", "login"]:
     code = int(os.environ.get("FAKE_CLAUDE_LOGIN_EXIT", "0"))
     if code == 0 and login_file:

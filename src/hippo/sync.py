@@ -307,7 +307,7 @@ def sync_project(p: Project) -> bool:
 # --- housekeeping -------------------------------------------------------------------
 
 def clean_stale_sessions() -> int:
-    """Session state whose SessionEnd never fired (e.g. a closed desktop tab)."""
+    """Reconcile stale states and lightweight Codex SessionEnd receipts."""
     removed = 0
     cutoff = time.time() - STALE_STATE_SECONDS
     state = paths.validate_managed(paths.root() / "state", recursive=True)
@@ -317,8 +317,8 @@ def clean_stale_sessions() -> int:
         paths.validate_uuid(d.name)
         with project_write_lock(d.name):
             for f in d.glob("*.json"):
-                if f.stat().st_mtime < cutoff:
-                    data = json.loads(f.read_text())
+                data = json.loads(f.read_text())
+                if data.get("ended_at") or f.stat().st_mtime < cutoff:
                     pending = data.get("reminded_content", {})
                     memory_dir = paths.project_dir(d.name)
                     if pending:
@@ -333,8 +333,11 @@ def clean_stale_sessions() -> int:
                         if pending:
                             marker = {"session_id": sid, "session_run": run,
                                       "started_at": data.get("started_at"),
-                                      "end_reason": "stale-session", "files": pending,
+                                      "end_reason": data.get("end_reason") or "stale-session", "files": pending,
                                       "changed_files": sorted(pending)}
+                            for key in ("ended_at", "transcript_path"):
+                                if key in data:
+                                    marker[key] = data[key]
                             for key, state_key in (("start_head", "start_head"), ("end_head", "reminded_head")):
                                 if state_key in data:
                                     marker[key] = data[state_key]
@@ -400,12 +403,15 @@ def scheduled() -> int:
     schedule.mark_ran(now)
     schedule.trim_launchd_log()
     print(f"--- {now:%Y-%m-%d %H:%M} daily sync", flush=True)
-    if not deps.claude_logged_in():
-        log("hippo", "-", "daily sync skipped: Claude Code is logged out")
-        schedule.save_outcome(False, "skipped: Claude Code is logged out")
-        schedule.notify("Daily sync skipped: Claude Code is logged out. Run `claude auth login`.")
-        return 1
     try:
+        name = config.agent()
+        deps.require_agent_cli(name)
+        if not deps.agent_logged_in(name):
+            detail = f"{deps.AGENT_NAMES[name]} is logged out"
+            log("hippo", "-", f"daily sync skipped: {detail}")
+            schedule.save_outcome(False, f"skipped: {detail}")
+            schedule.notify(f"Daily sync skipped: {detail}. Run `{deps.login_command(name)}`.")
+            return 1
         failed = sync_all(True)
     except SyncBusy as e:
         log("hippo", "-", f"daily sync skipped: {e}")

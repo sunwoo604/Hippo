@@ -129,7 +129,7 @@ def test_unlink_stops_auto_link_asking(installed, git_repo, monkeypatch, capsys)
     monkeypatch.chdir(git_repo)
     assert main(["link", "--no-init"]) == 0
     assert main(["unlink", "--yes"]) == 0
-    assert "Claude won't offer to link it" in capsys.readouterr().out
+    assert "Hippo won't offer to link it" in capsys.readouterr().out
     assert states(installed)[str(git_repo.resolve())]["state"] == "declined"
     assert fire(monkeypatch, capsys, git_repo) is None
 

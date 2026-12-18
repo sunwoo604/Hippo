@@ -1,7 +1,7 @@
 #!/bin/sh
 # Plugin entry point: runs the Hippo engine bundled in this plugin (src/hippo)
 # with the first Python 3.12+ on PATH. Claude Code puts this bin/ on the Bash
-# tool's PATH while the plugin is enabled.
+# tool's PATH while enabled; Codex setup uses this launcher's absolute path.
 root="$(cd "$(dirname "$0")/.." && pwd)"
 for py in python3.14 python3.13 python3.12 python3; do
   if command -v "$py" >/dev/null 2>&1 &&
