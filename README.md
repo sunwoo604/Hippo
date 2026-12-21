@@ -23,7 +23,7 @@ claude plugin marketplace add sunwoo604/Hippo
 claude plugin install hippo@hippo
 ```
 
-Codex (current CLI with plugin support):
+Codex:
 
 ```bash
 codex plugin marketplace add sunwoo604/Hippo
