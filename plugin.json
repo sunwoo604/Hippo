@@ -3,6 +3,7 @@
   "name": "hippo",
   "version": "0.1.0",
   "description": "Persistent, structured project memory for coding agents: feature docs, decisions, and session patch notes consolidated daily.",
+  "license": "Apache-2.0",
   "extensions": {
     "com.openai": {
       "hooks": "./hooks/codex.json"

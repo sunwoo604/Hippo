@@ -328,3 +328,7 @@ How to tune:
   to catch runaway runs sooner, but keep it well above the largest normal run.
 - **Cost too high**: try `hippo install --sync-model haiku` and compare the
   docs it writes over a few days.
+
+## License
+
+Copyright 2026 Sunwoo Kim. Licensed under the [Apache License 2.0](LICENSE).
