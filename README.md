@@ -81,11 +81,6 @@ Everything lives in `~/agent-memory/`; nothing is added to your repo except a
 gitignored `.hippo` file and Hippo's hooks in the gitignored
 `.claude/settings.local.json` and/or `.codex/hooks.json`.
 
-The MVP serves one person on one machine. Notes capture completed tasks; feature
-docs are refreshed by sync. The [MVP contract](docs/mvp-contract.md) defines the
-target behavior, scope boundaries, and remaining acceptance checks. Broader
-features remain in the [post-MVP backlog](post_mvp/README.md).
-
 ## Commands
 
 ### `hippo install`
